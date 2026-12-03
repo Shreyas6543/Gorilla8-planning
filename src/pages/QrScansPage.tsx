@@ -72,6 +72,16 @@ export function QrScansPage() {
   }
 
   const banners = countsByBanner(scans);
+  // How many of each banner's scans actually turned into a wallet claim —
+  // leads.bannerId is set from the ?banner= param at claim time, so this
+  // is a real per-banner conversion rate, not just a raw scan count.
+  const claimsByBanner = new Map<string, number>();
+  if (Array.isArray(leads)) {
+    for (const lead of leads) {
+      const key = lead.bannerId ?? "website";
+      claimsByBanner.set(key, (claimsByBanner.get(key) ?? 0) + 1);
+    }
+  }
   const knownIds = new Set(KNOWN_BANNERS.map((b) => b.id));
   const extraBanners = banners.filter((b) => !knownIds.has(b.bannerId));
   const todayKey = new Date().toISOString().slice(0, 10);
@@ -118,6 +128,8 @@ export function QrScansPage() {
         <Stack spacing={1.5}>
           {KNOWN_BANNERS.map((b) => {
             const count = banners.find((c) => c.bannerId === b.id)?.count ?? 0;
+            const claims = claimsByBanner.get(b.id) ?? 0;
+            const conversionPct = count > 0 ? Math.round((claims / count) * 100) : null;
             return (
               <Stack
                 key={b.id}
@@ -140,7 +152,12 @@ export function QrScansPage() {
                     {QR_BASE_URL}/api/qr/{b.id}
                   </Typography>
                 </Box>
-                <Typography sx={{ fontWeight: 800, color: "#39FF88" }}>{count} scans</Typography>
+                <Box sx={{ textAlign: { sm: "right" } }}>
+                  <Typography sx={{ fontWeight: 800, color: "#39FF88" }}>{count} scans</Typography>
+                  <Typography variant="body2" sx={{ color: "#F2C744" }}>
+                    {claims} claimed{conversionPct !== null ? ` (${conversionPct}%)` : ""}
+                  </Typography>
+                </Box>
               </Stack>
             );
           })}
