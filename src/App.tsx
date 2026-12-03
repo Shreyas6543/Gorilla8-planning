@@ -12,6 +12,7 @@ import { ComingSoonPage } from "./pages/ComingSoonPage";
 import { TeamAccessPage } from "./pages/TeamAccessPage";
 import { WalletPage } from "./pages/WalletPage";
 import { WalletAdminPage } from "./pages/WalletAdminPage";
+import { PrivacyPage } from "./pages/PrivacyPage";
 import { Gate } from "./components/Gate";
 import { FurnitureLayoutProvider } from "./state/furnitureLayout";
 import { AdminProvider } from "./state/adminAuth";
@@ -41,6 +42,7 @@ function App() {
               <Route path="/coming-soon" element={<ComingSoonPage />} />
               <Route path="/team" element={<TeamAccessPage />} />
               <Route path="/wallet/:token" element={<WalletPage />} />
+              <Route path="/privacy" element={<PrivacyPage />} />
             </Routes>
           </FurnitureLayoutProvider>
         </ViewerProvider>
