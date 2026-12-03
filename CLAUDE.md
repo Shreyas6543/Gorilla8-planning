@@ -761,6 +761,49 @@ need to use `/wallet-admin` without his full edit passcode, that's a third
 access tier to design, not a reason to drop its `isAdmin` requirement down
 to `isViewer`.
 
+## Bookings / session management (`/bookings`, added 2026-12-04)
+
+The counter-side "start a table/station, end it whenever, bill it
+automatically" tool Shreyas asked for: "bookings page will be there where
+pool tables and PS5 will be shown and once selected it will ask like
+number of players for PS5... based on the timings also based on the happy
+hour thing it's gonna calculate the money."
+
+- `src/config/pricing.ts` — a duplicate of `gorilla8-site`'s copy (same
+  rates: pool ₹200/hr flat, PS5 ₹150/200/250/300 for 1/2/3/4 players, Happy
+  Hour Mon–Fri 12–6pm at 30% off). Keep both copies in sync by hand.
+- `src/lib/sessions.ts` — `RESOURCES` (3 pool tables + 4 PS5 stations, ids
+  like `pool-1`/`ps5-3`), `startSession`/`endSession`/`loadActiveSessions`,
+  and the actual billing math (`computeSessionCost`). Billing is to the
+  **minute**, not rounded to the hour — a session that spans the Happy
+  Hour boundary (e.g. starts 5:40pm, ends 6:20pm) gets split minute-by-minute
+  against that boundary rather than billed entirely at one rate or the
+  other; see `splitMinutesByHappyHour` for the day-by-day interval-overlap
+  logic (handles any session length, including one that crosses midnight).
+- `BookingsPage.tsx` — a resource grid (tap a free table/station to start
+  it; PS5 asks player count first since that changes the rate). An active
+  session shows a live elapsed time + running cost (ticks every second;
+  also re-polls Supabase every 10s so a second device/tab stays in sync).
+  Tapping an occupied resource opens checkout: the end time is captured the
+  moment you tap (not when you confirm), subtotal is computed off that
+  frozen instant, then a discount selector. Admin-only (not just viewer),
+  same reasoning as `/wallet-admin` — this writes real money.
+- **Discounts are deliberately a list, not a single hardcoded option** —
+  per Shreyas: "for now this would be one of the discount which can be
+  selected going on further there will be more and more things like
+  this." `DISCOUNT_TYPES` in `BookingsPage.tsx` currently has one real
+  entry, "Redeem Wallet Balance" (looks up the wallet by phone, calls the
+  existing `redeemCredit()` from `qrFunnel.ts` — same function
+  `/wallet-admin` uses — then writes the session with the discount
+  applied). Adding a new discount type means adding a row to that array and
+  a branch in the end-session dialog, not restructuring anything.
+- `sessions` table: SQL is at the bottom of `supabase_new_tables.sql` —
+  **not yet run** in the Supabase SQL editor as of this writing (same
+  "Claude has no service-role key, Shreyas has to run DDL himself"
+  situation as every other table here). `/bookings` will silently show
+  every resource as free until that table exists (loads return `null`,
+  treated as "no active sessions" rather than erroring).
+
 ## Data accuracy discipline
 
 Never invent numbers. If a real figure isn't known (e.g. the 2,000 sq ft

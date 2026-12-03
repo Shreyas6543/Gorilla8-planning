@@ -10,6 +10,7 @@ import { WalkthroughPage } from "./pages/WalkthroughPage";
 import { QrScansPage } from "./pages/QrScansPage";
 import { TeamAccessPage } from "./pages/TeamAccessPage";
 import { WalletAdminPage } from "./pages/WalletAdminPage";
+import { BookingsPage } from "./pages/BookingsPage";
 import { Gate } from "./components/Gate";
 import { FurnitureLayoutProvider } from "./state/furnitureLayout";
 import { AdminProvider } from "./state/adminAuth";
@@ -38,6 +39,7 @@ function App() {
               <Route path="/qr-scans" element={<Gate><QrScansPage /></Gate>} />
               {/* Gate-wrapped (need at least viewer), admin check happens inside the page itself */}
               <Route path="/wallet-admin" element={<Gate><WalletAdminPage /></Gate>} />
+              <Route path="/bookings" element={<Gate><BookingsPage /></Gate>} />
 
               {/* Public — no Gate */}
               <Route path="/team" element={<TeamAccessPage />} />

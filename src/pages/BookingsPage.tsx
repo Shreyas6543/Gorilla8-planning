@@ -1,0 +1,406 @@
+import { useEffect, useState } from "react";
+import {
+  Box,
+  Button,
+  Chip,
+  Container,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  MenuItem,
+  Paper,
+  Select,
+  Stack,
+  TextField,
+  Typography,
+} from "@mui/material";
+import { PageHeader } from "../components/PageHeader";
+import { useAdmin } from "../state/adminAuth";
+import { getWalletByPhone, redeemCredit, normalizePhone, type Wallet } from "../lib/qrFunnel";
+import {
+  RESOURCES,
+  loadActiveSessions,
+  startSession,
+  endSession,
+  computeSessionCost,
+  type Resource,
+  type Session,
+} from "../lib/sessions";
+
+// The "gateway" page Shreyas asked for: pool tables and PS5 stations as
+// selectable resources, start a session (PS5 asks player count first,
+// since that changes the rate), watch it run live, end it whenever and get
+// an exact to-the-minute bill with Happy Hour already factored in. Checkout
+// has one discount today — "Redeem Wallet Balance" — deliberately built as
+// a list (DISCOUNT_TYPES below) rather than a single hardcoded option,
+// since Shreyas expects "more and more things like this" over time.
+// Admin-only, same reasoning as WalletAdminPage.tsx: this ends in a real
+// money write (redeemCredit) and a session record, not just viewing.
+
+const DISCOUNT_TYPES = [
+  { id: "none", label: "No discount" },
+  { id: "wallet", label: "Redeem Wallet Balance" },
+  // Future discount types (e.g. a flat promo code, a staff comp) add a row
+  // here and a branch in the dialog below.
+] as const;
+type DiscountTypeId = (typeof DISCOUNT_TYPES)[number]["id"];
+
+function formatElapsed(startedAt: string, now: Date): string {
+  const ms = Math.max(0, now.getTime() - new Date(startedAt).getTime());
+  const totalMinutes = Math.floor(ms / 60000);
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  if (h === 0) return `${m}m`;
+  return `${h}h ${m}m`;
+}
+
+export function BookingsPage() {
+  const { isAdmin } = useAdmin();
+  const [sessionsByResource, setSessionsByResource] = useState<Record<string, Session>>({});
+  const [now, setNow] = useState(new Date());
+  const [startDialog, setStartDialog] = useState<Resource | null>(null);
+  const [startPlayers, setStartPlayers] = useState(1);
+  const [endDialog, setEndDialog] = useState<{ resource: Resource; session: Session; endedAt: string; subtotal: number } | null>(null);
+  const [discountType, setDiscountType] = useState<DiscountTypeId>("none");
+  const [phone, setPhone] = useState("");
+  const [wallet, setWallet] = useState<Wallet | null | "not_found">(null);
+  const [redeemAmount, setRedeemAmount] = useState("");
+  const [status, setStatus] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function refresh() {
+    const active = await loadActiveSessions();
+    if (!active) return;
+    const map: Record<string, Session> = {};
+    for (const s of active) map[s.resourceId] = s;
+    setSessionsByResource(map);
+  }
+
+  useEffect(() => {
+    void refresh();
+    const pollId = setInterval(() => void refresh(), 10000);
+    const tickId = setInterval(() => setNow(new Date()), 1000);
+    return () => {
+      clearInterval(pollId);
+      clearInterval(tickId);
+    };
+  }, []);
+
+  function handleResourceClick(resource: Resource) {
+    const active = sessionsByResource[resource.id];
+    if (active) {
+      const endedAt = new Date().toISOString();
+      const subtotal = computeSessionCost(resource.type, active.players, active.startedAt, endedAt);
+      setEndDialog({ resource, session: active, endedAt, subtotal });
+      setDiscountType("none");
+      setPhone("");
+      setWallet(null);
+      setRedeemAmount("");
+      setStatus(null);
+      return;
+    }
+    if (resource.type === "ps5") {
+      setStartPlayers(1);
+      setStartDialog(resource);
+      return;
+    }
+    void handleStart(resource, null);
+  }
+
+  async function handleStart(resource: Resource, players: number | null) {
+    setBusy(true);
+    const created = await startSession(resource.id, resource.type, players);
+    setBusy(false);
+    setStartDialog(null);
+    if (created) setSessionsByResource((prev) => ({ ...prev, [resource.id]: created }));
+  }
+
+  async function handleWalletLookup() {
+    setBusy(true);
+    const found = await getWalletByPhone(phone);
+    setWallet(found ?? "not_found");
+    if (found && endDialog) {
+      const cap = Math.min(found.creditBalance, endDialog.subtotal);
+      setRedeemAmount(String(cap));
+    }
+    setBusy(false);
+  }
+
+  async function handleConfirmEnd() {
+    if (!endDialog) return;
+    setStatus(null);
+
+    let discountAmount = 0;
+    let discountReason: string | null = null;
+    let redeemedPhone: string | null = null;
+
+    if (discountType === "wallet") {
+      const amt = Number(redeemAmount);
+      if (!wallet || wallet === "not_found") {
+        setStatus("Look up a wallet by phone first.");
+        return;
+      }
+      if (!(amt > 0)) {
+        setStatus("Enter a redeem amount greater than 0.");
+        return;
+      }
+      if (amt > endDialog.subtotal) {
+        setStatus("Discount can't be more than the bill.");
+        return;
+      }
+      setBusy(true);
+      const result = await redeemCredit(wallet.phone, amt, `Session discount — ${endDialog.resource.label}`);
+      if (!result.ok) {
+        setBusy(false);
+        setStatus(
+          result.reason === "insufficient"
+            ? "That's more than their remaining balance."
+            : "Couldn't redeem from the wallet — try again.",
+        );
+        return;
+      }
+      discountAmount = amt;
+      discountReason = "Wallet redemption";
+      redeemedPhone = normalizePhone(wallet.phone);
+    }
+
+    setBusy(true);
+    const ok = await endSession({
+      sessionId: endDialog.session.id,
+      subtotal: endDialog.subtotal,
+      discountAmount,
+      discountReason,
+      phone: redeemedPhone,
+      endedAt: endDialog.endedAt,
+    });
+    setBusy(false);
+    if (!ok) {
+      setStatus("Session discount applied, but closing the session failed — try again (don't redeem twice).");
+      return;
+    }
+    setSessionsByResource((prev) => {
+      const next = { ...prev };
+      delete next[endDialog.resource.id];
+      return next;
+    });
+    setEndDialog(null);
+  }
+
+  if (!isAdmin) {
+    return (
+      <Box sx={{ minHeight: "100vh", bgcolor: "background.default", pb: 8 }}>
+        <Container maxWidth="md" sx={{ pt: { xs: 4, md: 6 } }}>
+          <PageHeader subtitle="Start and end pool table / PS5 sessions, with Happy Hour billing and wallet redemption at checkout." />
+          <Paper elevation={0} sx={{ p: 3, borderRadius: 4 }}>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+              Managing bookings requires admin mode (tap the logo 5 times, or unlock at /team) — this ends in a real
+              money write, same as Wallet Admin.
+            </Typography>
+          </Paper>
+        </Container>
+      </Box>
+    );
+  }
+
+  const poolResources = RESOURCES.filter((r) => r.type === "pool");
+  const ps5Resources = RESOURCES.filter((r) => r.type === "ps5");
+
+  return (
+    <Box sx={{ minHeight: "100vh", bgcolor: "background.default", pb: 8 }}>
+      <Container maxWidth="md" sx={{ pt: { xs: 4, md: 6 } }}>
+        <PageHeader subtitle="Start and end pool table / PS5 sessions, with Happy Hour billing and wallet redemption at checkout." />
+
+        <Stack spacing={4}>
+          <ResourceGroup
+            title="Pool Tables"
+            resources={poolResources}
+            sessionsByResource={sessionsByResource}
+            now={now}
+            onClick={handleResourceClick}
+          />
+          <ResourceGroup
+            title="PS5 Stations"
+            resources={ps5Resources}
+            sessionsByResource={sessionsByResource}
+            now={now}
+            onClick={handleResourceClick}
+          />
+        </Stack>
+      </Container>
+
+      {/* Start session — PS5 only, asks player count first */}
+      <Dialog open={Boolean(startDialog)} onClose={() => setStartDialog(null)} fullWidth maxWidth="xs">
+        <DialogTitle>Start {startDialog?.label}</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>
+            How many players?
+          </Typography>
+          <Stack direction="row" spacing={1}>
+            {[1, 2, 3, 4].map((n) => (
+              <Chip
+                key={n}
+                label={n}
+                clickable
+                onClick={() => setStartPlayers(n)}
+                color={startPlayers === n ? "primary" : "default"}
+                sx={startPlayers === n ? { color: "#04140a" } : undefined}
+              />
+            ))}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setStartDialog(null)}>Cancel</Button>
+          <Button
+            variant="contained"
+            disabled={busy}
+            sx={{ color: "#04140a" }}
+            onClick={() => startDialog && handleStart(startDialog, startPlayers)}
+          >
+            Start Session
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* End session / checkout */}
+      <Dialog open={Boolean(endDialog)} onClose={() => setEndDialog(null)} fullWidth maxWidth="xs">
+        <DialogTitle>End {endDialog?.resource.label}</DialogTitle>
+        <DialogContent>
+          {endDialog && (
+            <Stack spacing={2}>
+              <Box>
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  Duration: {formatElapsed(endDialog.session.startedAt, new Date(endDialog.endedAt))}
+                  {endDialog.session.players ? ` · ${endDialog.session.players} player(s)` : ""}
+                </Typography>
+                <Typography variant="h5" sx={{ fontWeight: 800, mt: 0.5 }}>
+                  ₹{endDialog.subtotal}
+                </Typography>
+              </Box>
+
+              <Select size="small" value={discountType} onChange={(e) => setDiscountType(e.target.value as DiscountTypeId)}>
+                {DISCOUNT_TYPES.map((d) => (
+                  <MenuItem key={d.id} value={d.id}>
+                    {d.label}
+                  </MenuItem>
+                ))}
+              </Select>
+
+              {discountType === "wallet" && (
+                <Stack spacing={1.5}>
+                  <Stack direction="row" spacing={1}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      type="tel"
+                      placeholder="10-digit mobile number"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                    />
+                    <Button variant="outlined" onClick={handleWalletLookup} disabled={busy}>
+                      Look up
+                    </Button>
+                  </Stack>
+
+                  {wallet === "not_found" && (
+                    <Typography variant="body2" sx={{ color: "#FF6B6B" }}>
+                      No wallet found for that number.
+                    </Typography>
+                  )}
+
+                  {wallet && wallet !== "not_found" && (
+                    <>
+                      <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                        Balance: ₹{wallet.creditBalance}
+                      </Typography>
+                      <TextField
+                        size="small"
+                        type="number"
+                        label="Redeem amount"
+                        value={redeemAmount}
+                        onChange={(e) => setRedeemAmount(e.target.value)}
+                      />
+                    </>
+                  )}
+                </Stack>
+              )}
+
+              {status && (
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  {status}
+                </Typography>
+              )}
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setEndDialog(null)}>Cancel</Button>
+          <Button variant="contained" disabled={busy} sx={{ color: "#04140a" }} onClick={handleConfirmEnd}>
+            Confirm & End
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Box>
+  );
+}
+
+function ResourceGroup({
+  title,
+  resources,
+  sessionsByResource,
+  now,
+  onClick,
+}: {
+  title: string;
+  resources: Resource[];
+  sessionsByResource: Record<string, Session>;
+  now: Date;
+  onClick: (resource: Resource) => void;
+}) {
+  return (
+    <Box>
+      <Typography variant="h6" sx={{ fontWeight: 800, mb: 1.5 }}>
+        {title}
+      </Typography>
+      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", sm: "1fr 1fr 1fr 1fr" }, gap: 1.5 }}>
+        {resources.map((resource) => {
+          const active = sessionsByResource[resource.id];
+          return (
+            <Paper
+              key={resource.id}
+              elevation={0}
+              onClick={() => onClick(resource)}
+              sx={{
+                p: 2,
+                borderRadius: 3,
+                cursor: "pointer",
+                border: active ? "1px solid rgba(57,255,136,0.5)" : "1px solid rgba(255,255,255,0.08)",
+                bgcolor: active ? "rgba(57,255,136,0.08)" : "background.paper",
+              }}
+            >
+              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                {resource.label}
+              </Typography>
+              {active ? (
+                <>
+                  <Chip label="In session" size="small" color="primary" sx={{ mt: 1, mb: 1, color: "#04140a", fontWeight: 700 }} />
+                  <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                    {formatElapsed(active.startedAt, now)}
+                    {active.players ? ` · ${active.players}p` : ""}
+                  </Typography>
+                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                    ₹{computeSessionCost(resource.type, active.players, active.startedAt, now.toISOString())}
+                  </Typography>
+                </>
+              ) : (
+                <Typography variant="body2" sx={{ color: "text.secondary", mt: 1 }}>
+                  Free — tap to start
+                </Typography>
+              )}
+            </Paper>
+          );
+        })}
+      </Box>
+    </Box>
+  );
+}

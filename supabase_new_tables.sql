@@ -128,3 +128,30 @@ create table wallet_transactions (
 );
 alter table wallet_transactions disable row level security;
 create index wallet_transactions_phone_idx on wallet_transactions (phone);
+
+-- Admin-side session/booking tracker (BookingsPage.tsx) — one row per
+-- occupancy of a pool table or PS5 station, from "Start Session" to "End
+-- Session". `ended_at is null` means the resource is currently occupied —
+-- see the partial index below, which both enforces "only one open session
+-- per resource" in practice (the UI checks it) and makes "is this table
+-- free" a fast lookup. `amount`/`discount_*` are only filled in when the
+-- session ends (src/lib/sessions.ts computeSessionCost, happy-hour-aware,
+-- billed to the minute per Shreyas: "if it's like one hour 20 minutes or
+-- like 22 minutes automatically it has to calculate"). `phone` is only set
+-- when a wallet-redemption discount was applied at checkout — the first of
+-- what Shreyas expects to be several discount types over time.
+create table sessions (
+  id bigint generated always as identity primary key,
+  resource_id text not null, -- e.g. 'pool-1', 'ps5-3' — see RESOURCES in sessions.ts
+  resource_type text not null, -- 'pool' | 'ps5'
+  players integer, -- null for pool tables; 1-4 for PS5, drives the rate
+  started_at timestamptz not null default now(),
+  ended_at timestamptz,
+  amount numeric, -- final amount charged, set when the session ends
+  discount_reason text, -- e.g. 'Wallet redemption'; null if no discount applied
+  discount_amount numeric not null default 0,
+  phone text, -- set only when a wallet-redemption discount was applied
+  created_at timestamptz not null default now()
+);
+alter table sessions disable row level security;
+create index sessions_open_idx on sessions (resource_id) where ended_at is null;
