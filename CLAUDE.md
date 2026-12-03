@@ -184,10 +184,14 @@ editing and Design-page publishing, unlocked from anywhere:
 - While NOT admin: Expenses' Edit button is **gone entirely** (not shown,
   not just disabled) — there is no path to unlock from the Expenses page
   itself anymore, only via the header's 5-tap gesture.
-- **Deliberately not persisted anywhere** (no sessionStorage/localStorage) —
-  same rule as before: any refresh, tab close, or navigating away and back
-  requires the passcode again, every time. Don't add persistence without
-  being asked.
+- **Persists to `localStorage`** (`gorilla8-admin-v1`) as of 2026-12-04 —
+  this used to be deliberately in-memory only, but once `Gate.tsx`'s
+  logged-out redirect became a hard cross-domain jump to gorilla8.app (see
+  "Customer-facing site split" below), that meant a plain page refresh
+  would bounce Shreyas off his own admin dashboard onto the customer site —
+  flagged directly as bad UX, and fixed by request. See `adminAuth.tsx` for
+  the full reasoning. Don't revert this to session-only without being asked
+  again.
 - Still explicitly **not real security** — same caveat as always, the
   passcode ships in the client bundle. Don't "upgrade" to real auth unless
   asked.
