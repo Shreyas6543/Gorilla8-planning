@@ -82,6 +82,14 @@ export default async function handler(req: any, res: any) {
     });
 
     const ok = waResponse.ok;
+    const waBody = await waResponse.json().catch(() => null);
+
+    if (!ok) {
+      // Visible in Vercel's function logs (Project -> Deployments -> the
+      // deployment -> Logs) — the actual reason Meta rejected the send
+      // (e.g. template not approved yet vs. a real config mistake).
+      console.error("WhatsApp send failed:", JSON.stringify(waBody));
+    }
 
     // Best-effort log so a failed send is visible somewhere, without
     // blocking the response on it.
@@ -92,8 +100,13 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    res.status(200).json({ sent: ok });
-  } catch {
+    // TEMPORARY: surfacing Meta's actual error message in the response too
+    // (not just server logs) while we're hand-verifying the integration —
+    // remove metaError once this is confirmed working end-to-end, so a
+    // real customer never sees raw API error text.
+    res.status(200).json({ sent: ok, metaError: ok ? undefined : waBody?.error?.message });
+  } catch (err) {
+    console.error("WhatsApp send threw:", err);
     res.status(200).json({ sent: false, reason: "provider_error" });
   }
 }

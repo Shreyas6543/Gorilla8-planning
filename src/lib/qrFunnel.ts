@@ -212,24 +212,33 @@ export async function loadWalletTransactions(rawPhone: string): Promise<WalletTr
   }
 }
 
+export interface WhatsAppSendResult {
+  sent: boolean;
+  // TEMPORARY, remove once WhatsApp delivery is confirmed working
+  // end-to-end: Meta's raw error message (e.g. "template not approved"),
+  // surfaced on the landing page itself so it's readable without opening
+  // devtools or Vercel's function logs while we're hand-verifying this.
+  metaError?: string;
+}
+
 // Sends the wallet link over WhatsApp via a serverless function (needs a
 // WhatsApp Business API provider's credentials as Vercel env vars — see
-// api/send-wallet-whatsapp.ts). Returns false on ANY failure (provider not
+// api/send-wallet-whatsapp.ts). `sent: false` on ANY failure (provider not
 // configured yet, API error, network issue) so the landing page can fall
 // back to showing the link on-screen rather than leaving the person with
 // nothing.
-export async function sendWalletWhatsApp(phone: string, walletToken: string): Promise<boolean> {
+export async function sendWalletWhatsApp(phone: string, walletToken: string): Promise<WhatsAppSendResult> {
   try {
     const res = await fetch("/api/send-wallet-whatsapp", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ phone, walletToken }),
     });
-    if (!res.ok) return false;
+    if (!res.ok) return { sent: false };
     const body = await res.json().catch(() => null);
-    return Boolean(body?.sent);
+    return { sent: Boolean(body?.sent), metaError: body?.metaError };
   } catch {
-    return false;
+    return { sent: false };
   }
 }
 

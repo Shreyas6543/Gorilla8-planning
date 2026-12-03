@@ -23,6 +23,7 @@ export function ComingSoonPage() {
   const [phase, setPhase] = useState<Phase>("idle");
   const [result, setResult] = useState<ClaimResult | null>(null);
   const [whatsappSent, setWhatsappSent] = useState<boolean | null>(null);
+  const [metaError, setMetaError] = useState<string | null>(null); // TEMPORARY debug aid, see qrFunnel.ts
   const [invalid, setInvalid] = useState(false);
 
   function handleDirections() {
@@ -41,8 +42,9 @@ export function ComingSoonPage() {
     }
     setResult(claim);
     if (claim.status === "created") {
-      const sent = await sendWalletWhatsApp(claim.wallet.phone, claim.wallet.walletToken);
+      const { sent, metaError: err } = await sendWalletWhatsApp(claim.wallet.phone, claim.wallet.walletToken);
       setWhatsappSent(sent);
+      setMetaError(err ?? null);
     }
     setPhase("done");
   }
@@ -78,7 +80,7 @@ export function ComingSoonPage() {
           {/* Primary CTA: claim the welcome credit */}
           <Box sx={{ width: "100%" }}>
             {phase === "done" && result ? (
-              <ClaimOutcome result={result} whatsappSent={whatsappSent} walletUrl={walletUrl} />
+              <ClaimOutcome result={result} whatsappSent={whatsappSent} walletUrl={walletUrl} metaError={metaError} />
             ) : (
               <Paper
                 elevation={0}
@@ -153,10 +155,12 @@ function ClaimOutcome({
   result,
   whatsappSent,
   walletUrl,
+  metaError,
 }: {
   result: ClaimResult;
   whatsappSent: boolean | null;
   walletUrl: string | null;
+  metaError: string | null;
 }) {
   if (result.status === "created") {
     return (
@@ -177,6 +181,12 @@ function ClaimOutcome({
               <MuiLink href={walletUrl} sx={{ fontWeight: 700, wordBreak: "break-all" }}>
                 {walletUrl}
               </MuiLink>
+            )}
+            {/* TEMPORARY debug aid while hand-verifying the WhatsApp integration — remove once confirmed working */}
+            {metaError && (
+              <Typography variant="caption" sx={{ color: "#FF6B6B", wordBreak: "break-word" }}>
+                (debug) WhatsApp send failed: {metaError}
+              </Typography>
             )}
           </>
         )}
