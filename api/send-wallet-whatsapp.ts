@@ -104,7 +104,12 @@ export default async function handler(req: any, res: any) {
     // (not just server logs) while we're hand-verifying the integration —
     // remove metaError once this is confirmed working end-to-end, so a
     // real customer never sees raw API error text.
-    res.status(200).json({ sent: ok, metaError: ok ? undefined : waBody?.error?.message });
+    res.status(200).json({
+      sent: ok,
+      metaError: ok
+        ? undefined
+        : `${waBody?.error?.message ?? "unknown"} | type=${waBody?.error?.type} code=${waBody?.error?.code} subcode=${waBody?.error?.error_subcode} trace=${waBody?.error?.fbtrace_id}`,
+    });
   } catch (err) {
     console.error("WhatsApp send threw:", err);
     res.status(200).json({ sent: false, reason: "provider_error" });
