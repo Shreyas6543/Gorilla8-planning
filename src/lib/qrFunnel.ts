@@ -144,6 +144,25 @@ export async function loadWalletTransactions(rawPhone: string): Promise<WalletTr
   }
 }
 
+// Every customer's phone who has redeemed at least once (amount < 0 — see
+// redeemCredit() above) — unlike loadWalletTransactions(), not scoped to
+// one phone. wallet_transactions has no banner_id column of its own (a
+// redemption happens at the counter, not tied to any banner), so the
+// caller (QrScansPage.tsx) joins this back to leads.phone -> leads.bannerId
+// to answer "how many people from banner X actually redeemed" — the next
+// funnel stage past "claimed," per Shreyas: "we also have the information
+// of that tagged with the mobile number."
+export async function loadRedeemedPhones(): Promise<Set<string> | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    const { data, error } = await supabase.from("wallet_transactions").select("phone, amount").lt("amount", 0);
+    if (error) return null;
+    return new Set((data ?? []).map((r) => r.phone as string).filter(Boolean));
+  } catch {
+    return null;
+  }
+}
+
 export interface QrAction {
   bannerId: string;
   action: string;

@@ -6,7 +6,7 @@ import { PageHeader } from "../components/PageHeader";
 import { MetricCard } from "../components/MetricCard";
 import { useAdmin } from "../state/adminAuth";
 import { loadQrScans, countsByBanner, deviceLabel, locationLabel, scansByDay, type QrScan } from "../lib/qrScans";
-import { loadQrActions, loadLeads, type QrAction, type Lead } from "../lib/qrFunnel";
+import { loadQrActions, loadLeads, loadRedeemedPhones, type QrAction, type Lead } from "../lib/qrFunnel";
 
 // The two banners currently live — add to this list as new banners go up.
 // Must match the slugs printed on each banner's actual QR code (encoded as
@@ -40,11 +40,13 @@ export function QrScansPage() {
   const [scans, setScans] = useState<QrScan[] | null | "loading">("loading");
   const [actions, setActions] = useState<QrAction[] | null | "loading">("loading");
   const [leads, setLeads] = useState<Lead[] | null | "loading">("loading");
+  const [redeemedPhones, setRedeemedPhones] = useState<Set<string> | null>(null);
 
   useEffect(() => {
     loadQrScans().then(setScans);
     loadQrActions().then(setActions);
     loadLeads().then(setLeads);
+    loadRedeemedPhones().then(setRedeemedPhones);
   }, []);
 
   if (scans === "loading") {
@@ -76,10 +78,14 @@ export function QrScansPage() {
   // leads.bannerId is set from the ?banner= param at claim time, so this
   // is a real per-banner conversion rate, not just a raw scan count.
   const claimsByBanner = new Map<string, number>();
+  const redeemedByBanner = new Map<string, number>();
   if (Array.isArray(leads)) {
     for (const lead of leads) {
       const key = lead.bannerId ?? "website";
       claimsByBanner.set(key, (claimsByBanner.get(key) ?? 0) + 1);
+      if (redeemedPhones?.has(lead.phone)) {
+        redeemedByBanner.set(key, (redeemedByBanner.get(key) ?? 0) + 1);
+      }
     }
   }
   const knownIds = new Set(KNOWN_BANNERS.map((b) => b.id));
@@ -91,14 +97,16 @@ export function QrScansPage() {
   const directionsClicks = Array.isArray(actions) ? actions.filter((a) => a.action === "directions").length : 0;
   const leadCount = Array.isArray(leads) ? leads.length : 0;
   const outstandingCredit = Array.isArray(leads) ? leads.reduce((sum, l) => sum + l.creditBalance, 0) : 0;
+  const redeemedCount = Array.isArray(leads) && redeemedPhones ? leads.filter((l) => redeemedPhones.has(l.phone)).length : 0;
   const funnelTablesMissing = actions === null || leads === null;
 
   return (
     <PageShell>
-      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(5, 1fr)" }, gap: 2 }}>
+      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(6, 1fr)" }, gap: 2 }}>
         <MetricCard label="Scans" value={String(scans.length)} accent="#39FF88" />
         <MetricCard label="Directions clicks" value={String(directionsClicks)} accent="#3DB2FF" />
         <MetricCard label="Wallets claimed" value={String(leadCount)} accent="#F2C744" />
+        <MetricCard label="Redeemed" value={String(redeemedCount)} sublabel="at least once" accent="#3DB2FF" />
         <MetricCard label="Credit outstanding" value={`₹${outstandingCredit}`} sublabel="unredeemed" accent="#F2C744" />
         <MetricCard label="Today" value={String(todayCount)} />
       </Box>
@@ -129,6 +137,7 @@ export function QrScansPage() {
           {KNOWN_BANNERS.map((b) => {
             const count = banners.find((c) => c.bannerId === b.id)?.count ?? 0;
             const claims = claimsByBanner.get(b.id) ?? 0;
+            const redeemed = redeemedByBanner.get(b.id) ?? 0;
             const conversionPct = count > 0 ? Math.round((claims / count) * 100) : null;
             return (
               <Stack
@@ -156,6 +165,9 @@ export function QrScansPage() {
                   <Typography sx={{ fontWeight: 800, color: "#39FF88" }}>{count} scans</Typography>
                   <Typography variant="body2" sx={{ color: "#F2C744" }}>
                     {claims} claimed{conversionPct !== null ? ` (${conversionPct}%)` : ""}
+                  </Typography>
+                  <Typography variant="body2" sx={{ color: "#3DB2FF" }}>
+                    {redeemed} redeemed
                   </Typography>
                 </Box>
               </Stack>
