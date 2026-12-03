@@ -11,15 +11,23 @@
 //
 // This banner is currently a "coming soon" banner, pre-launch — so instead
 // of redirecting straight to the Google Maps pin (not very useful before
-// the venue is even open), this redirects to our own /coming-soon landing
-// page (src/pages/ComingSoonPage.tsx), which offers "Get Directions" AND
-// "Notify me when you open" (phone capture) as two separate, individually
-// trackable actions. The Maps link itself now lives in that page, not here.
+// the venue is even open), this redirects to the customer-facing landing
+// page, which offers "Get Directions" AND "Claim My ₹100 →" (welcome
+// credit wallet) as two separate, individually trackable actions. The Maps
+// link itself lives on that page, not here.
+//
+// As of 2026-12-03, that page lives in a SEPARATE repo (gorilla8-site,
+// deployed to gorilla8.app) — split out from this one so a customer
+// scanning a banner doesn't download this whole admin app's JS bundle
+// (~2.6MB) just to see a landing page. See gorilla8-site/CLAUDE.md for the
+// full split rationale. This redirect is therefore ABSOLUTE, not relative
+// — it crosses to a different domain, unlike before when the landing page
+// lived in this same app. Printed banners still encode THIS URL
+// (gorilla8-planning.vercel.app/api/qr/<id>) unchanged — only what's
+// behind it changed, again.
 import { createClient } from "@supabase/supabase-js";
 
-// Relative, not absolute — works unmodified on preview deployments too, not
-// just the production domain. Matches the route in src/App.tsx.
-const LANDING_PATH = "/coming-soon";
+const LANDING_URL = "https://gorilla8.app";
 
 // Reuses the same two env vars the Vite client already uses (see
 // src/lib/supabaseClient.ts) — the VITE_ prefix only matters for Vite's
@@ -68,6 +76,6 @@ export default async function handler(req: any, res: any) {
     }
   }
 
-  res.writeHead(302, { Location: `${LANDING_PATH}?banner=${encodeURIComponent(bannerId)}` });
+  res.writeHead(302, { Location: `${LANDING_URL}/?banner=${encodeURIComponent(bannerId)}` });
   res.end();
 }

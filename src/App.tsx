@@ -8,16 +8,17 @@ import { FloorPlanPage } from "./pages/FloorPlanPage";
 import { DesignPage } from "./pages/DesignPage";
 import { WalkthroughPage } from "./pages/WalkthroughPage";
 import { QrScansPage } from "./pages/QrScansPage";
-import { ComingSoonPage } from "./pages/ComingSoonPage";
 import { TeamAccessPage } from "./pages/TeamAccessPage";
-import { WalletPage } from "./pages/WalletPage";
 import { WalletAdminPage } from "./pages/WalletAdminPage";
-import { PrivacyPage } from "./pages/PrivacyPage";
 import { Gate } from "./components/Gate";
 import { FurnitureLayoutProvider } from "./state/furnitureLayout";
 import { AdminProvider } from "./state/adminAuth";
 import { ViewerProvider } from "./state/viewerAuth";
 
+// As of 2026-12-03, the customer-facing pages (coming-soon landing, wallet,
+// privacy) live in a SEPARATE repo (gorilla8-site, gorilla8.app) — see
+// Gate.tsx for where non-admin/viewer visitors actually get sent now (a
+// hard cross-domain redirect, not a route in this app anymore).
 function App() {
   return (
     <BrowserRouter>
@@ -39,10 +40,7 @@ function App() {
               <Route path="/wallet-admin" element={<Gate><WalletAdminPage /></Gate>} />
 
               {/* Public — no Gate */}
-              <Route path="/coming-soon" element={<ComingSoonPage />} />
               <Route path="/team" element={<TeamAccessPage />} />
-              <Route path="/wallet/:token" element={<WalletPage />} />
-              <Route path="/privacy" element={<PrivacyPage />} />
             </Routes>
           </FurnitureLayoutProvider>
         </ViewerProvider>

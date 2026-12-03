@@ -229,10 +229,12 @@ replacing it:
   view access without also getting edit access.
 - `src/components/Gate.tsx` wraps every internal route's element in
   `App.tsx` (Home, Expenses, Ledger, Finance, Marketing, Floor Plan, Design,
-  Walkthrough, QR Scans — everything except `/coming-soon` and `/team`
-  itself). Renders children if `isAdmin || isViewer`, else `<Navigate to=
-  "/coming-soon" replace />`. No passcode field lives in `Gate` itself — it
-  only ever redirects away.
+  Walkthrough, QR Scans — everything except `/team` itself). Renders
+  children if `isAdmin || isViewer`, else redirects away. No passcode field
+  lives in `Gate` itself — it only ever redirects away. **As of 2026-12-03,
+  that redirect is a hard `window.location` navigation to `gorilla8.app`**
+  (a separate repo), not react-router's `<Navigate>` to an in-app route —
+  see "Customer-facing site split out" below for why.
 - `src/pages/TeamAccessPage.tsx` (`/team`) — the one entry point past `Gate`
   on a device that's never unlocked before. Not linked from any nav
   (`PageHeader` only ever renders on a page `Gate` already let through, so
@@ -245,6 +247,41 @@ replacing it:
 - If a future page is added and should be internal/business-facing (not
   something a QR-scanning stranger should reach), wrap its route element in
   `<Gate>` too — it's opt-out by omission otherwise.
+
+### Customer-facing site split into a separate repo — 2026-12-03
+
+`ComingSoonPage.tsx`, `WalletPage.tsx`, `PrivacyPage.tsx`, and
+`api/send-wallet-whatsapp.ts` **no longer live in this repo** — they moved
+to **`gorilla8-site`** (`~/Documents/Shreyas/gorilla8-site`, deployed to
+**gorilla8.app**, a domain Shreyas bought directly through Vercel). Read
+that repo's own `CLAUDE.md` for the full picture; the short version:
+
+- **Why**: every banner-scanning customer was downloading this entire
+  admin app's ~2.6MB JS bundle just to see a landing page, even though
+  `Gate.tsx` correctly blocked them from ever rendering the admin parts.
+  Splitting means the customer-facing bundle is now ~720KB and contains
+  zero admin code at all.
+- **Also why**: `*.vercel.app` is a shared hosting subdomain. Both
+  WhatsApp's automatic link-safety warning (shown to Shreyas when he
+  clicked his own wallet link) and Meta's Business Verification flow
+  (silently rejected the website field, repeatedly, with no error message
+  — just never advanced past "Next") treat shared subdomains as unable to
+  prove exclusive ownership. A real purchased domain fixes both.
+- **What changed here**: `api/qr/[banner].ts`'s redirect is now an
+  ABSOLUTE url to `https://gorilla8.app` (was a relative `/coming-soon`
+  path) — printed banners still encode `gorilla8-planning.vercel.app/api/qr/<id>`
+  unchanged, only the redirect's destination moved. `Gate.tsx`'s redirect
+  changed from `<Navigate>` to a real `window.location` navigation, since
+  it now crosses to a different domain entirely. `src/lib/qrFunnel.ts` lost
+  `claimWelcomeCredit`/`getWalletByToken`/`sendWalletWhatsApp`/
+  `logQrAction`/`WELCOME_CREDIT` (all moved to the other repo's trimmed
+  copy of this file) — what's left here is admin-only
+  (`redeemCredit`/`addCredit`/`loadWalletTransactions`) plus read-only
+  analytics (`loadQrActions`/`loadLeads`).
+- **Still shared**: one Supabase project/database, same `leads`/
+  `wallet_transactions`/`qr_actions` tables, read/written by both repos
+  with the same anon key (RLS stays off on all of them, same as always).
+  If that schema ever changes, both repos' `qrFunnel.ts` need updating.
 
 ### Debounced auto-save (important UX requirement, don't regress)
 
@@ -562,20 +599,10 @@ brand-new item just works with no migration step.
    the page itself (nothing here is user-edited, it's just a log view) —
    except the actual phone-number list under "Leads", which is PII and only
    shown once admin mode is on. See "QR banner scan tracking" below.
-8. **Coming Soon (`/coming-soon?banner=<id>`)** — public landing page a
-   banner QR redirects to (NOT the dashboard's Maps link anymore — see
-   below). Deliberately has no `PageHeader`/nav: whoever lands here scanned
-   a physical banner and is a prospective customer, not dashboard-admin
-   material. Offers "Get Directions" (opens Maps) and "Claim My ₹100 →" (a
-   welcome-credit wallet, sent over WhatsApp), each individually tracked.
-   See "₹100 welcome credit wallet" below.
-9. **Team Access (`/team`)** — public, no `PageHeader`. One passcode field;
+8. **Team Access (`/team`)** — public, no `PageHeader`. One passcode field;
    the only way to unlock past `Gate.tsx` on a device that's never been
    admin/viewer before. See "Two-tier access gate" above.
-10. **Wallet (`/wallet/:token`)** — public, no `PageHeader`. A customer's
-    own welcome-credit balance, looked up by the unguessable token in their
-    WhatsApp link, not a login. See "₹100 welcome credit wallet" below.
-11. **Wallet Admin (`/wallet-admin`, renamed from `/redeem` 2026-11-26)** —
+9. **Wallet Admin (`/wallet-admin`, renamed from `/redeem` 2026-11-26)** —
     gated (`Gate.tsx`) and additionally **admin-only** inside the page
     itself (not just `isViewer`) — a real write against money-like data.
     Look up a wallet by phone; redeem some/all of its credit at the
