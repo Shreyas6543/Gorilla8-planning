@@ -12,9 +12,22 @@ import { loadQrActions, loadLeads, type QrAction, type Lead } from "../lib/qrFun
 // Must match the slugs printed on each banner's actual QR code (encoded as
 // <QR_BASE_URL>/api/qr/<id>, see api/qr/[banner].ts), and these are just
 // display labels — the ids themselves live wherever the QR codes were made.
+// Expanded 2026-12-03 from the original 2 ("shop"/"others", kept below for
+// any historical rows already logged under them) to 8 real categories —
+// "website" has no physical QR at all (it's the fallback tag for a direct/
+// organic visit with no ?banner= param, see both repos' qrFunnel.ts), the
+// other 7 are printed banners at the shop and nearby colleges/landmarks.
 const KNOWN_BANNERS: { id: string; label: string }[] = [
-  { id: "shop", label: "Shop" },
-  { id: "others", label: "Others" },
+  { id: "website", label: "Website (Direct)" },
+  { id: "in-shop", label: "In-Shop (Loyal Customers)" },
+  { id: "near-shop", label: "Near Shop" },
+  { id: "pes", label: "PES Nearby" },
+  { id: "gat", label: "GAT Nearby" },
+  { id: "global-village", label: "Global Village" },
+  { id: "rnsit", label: "RNSIT" },
+  { id: "jss", label: "JSS" },
+  { id: "shop", label: "Shop (legacy)" },
+  { id: "others", label: "Others (legacy)" },
 ];
 
 // Production domain — the only place these redirect links actually work,
