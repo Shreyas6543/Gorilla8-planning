@@ -16,11 +16,13 @@ import {
   Typography,
 } from "@mui/material";
 import { PageHeader } from "../components/PageHeader";
+import { MetricCard } from "../components/MetricCard";
 import { useAdmin } from "../state/adminAuth";
 import { getWalletByPhone, redeemCredit, normalizePhone, type Wallet } from "../lib/qrFunnel";
 import {
   RESOURCES,
   loadActiveSessions,
+  loadRecentSessions,
   startSession,
   endSession,
   computeSessionCost,
@@ -55,6 +57,21 @@ function formatElapsed(startedAt: string, now: Date): string {
   return `${h}h ${m}m`;
 }
 
+function resourceLabel(resourceId: string): string {
+  return RESOURCES.find((r) => r.id === resourceId)?.label ?? resourceId;
+}
+
+function maskPhone(phone: string): string {
+  if (phone.length < 4) return phone;
+  return `••••••${phone.slice(-4)}`;
+}
+
+function isToday(iso: string): boolean {
+  const d = new Date(iso);
+  const now = new Date();
+  return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+}
+
 export function BookingsPage() {
   const { isAdmin } = useAdmin();
   const [sessionsByResource, setSessionsByResource] = useState<Record<string, Session>>({});
@@ -69,6 +86,7 @@ export function BookingsPage() {
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
+  const [recentSessions, setRecentSessions] = useState<Session[]>([]);
 
   async function refresh() {
     const active = await loadActiveSessions();
@@ -82,12 +100,20 @@ export function BookingsPage() {
     setSessionsByResource(map);
   }
 
+  async function refreshHistory() {
+    const recent = await loadRecentSessions();
+    if (recent) setRecentSessions(recent);
+  }
+
   useEffect(() => {
     void refresh();
+    void refreshHistory();
     const pollId = setInterval(() => void refresh(), 10000);
+    const historyPollId = setInterval(() => void refreshHistory(), 30000);
     const tickId = setInterval(() => setNow(new Date()), 1000);
     return () => {
       clearInterval(pollId);
+      clearInterval(historyPollId);
       clearInterval(tickId);
     };
   }, []);
@@ -195,6 +221,7 @@ export function BookingsPage() {
       return next;
     });
     setEndDialog(null);
+    void refreshHistory();
   }
 
   if (!isAdmin) {
@@ -244,6 +271,8 @@ export function BookingsPage() {
             now={now}
             onClick={handleResourceClick}
           />
+
+          <BookingHistory sessions={recentSessions} />
         </Stack>
       </Container>
 
@@ -419,6 +448,67 @@ function ResourceGroup({
           );
         })}
       </Box>
+    </Box>
+  );
+}
+
+// "where can I see the booking history from the admin side" — completed
+// sessions (`endedAt` set), newest first, plus a few today-scoped totals.
+// Active sessions aren't in this list — they're the resource grid above.
+function BookingHistory({ sessions }: { sessions: Session[] }) {
+  const completed = sessions.filter((s) => s.endedAt);
+  const todayCompleted = completed.filter((s) => isToday(s.startedAt));
+  const todayRevenue = todayCompleted.reduce((sum, s) => sum + (s.amount ?? 0), 0);
+  const todayDiscounts = todayCompleted.reduce((sum, s) => sum + s.discountAmount, 0);
+
+  return (
+    <Box>
+      <Typography variant="h6" sx={{ fontWeight: 800, mb: 1.5 }}>
+        Booking History
+      </Typography>
+
+      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(3, 1fr)" }, gap: 2, mb: 2.5 }}>
+        <MetricCard label="Today's sessions" value={String(todayCompleted.length)} />
+        <MetricCard label="Today's revenue" value={`₹${todayRevenue}`} accent="#39FF88" />
+        <MetricCard label="Discounts given today" value={`₹${todayDiscounts}`} accent="#F2C744" />
+      </Box>
+
+      {completed.length === 0 ? (
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          No completed sessions yet.
+        </Typography>
+      ) : (
+        <Stack spacing={1}>
+          {completed.map((s) => (
+            <Paper key={s.id} elevation={0} sx={{ p: 1.5, borderRadius: 2.5 }}>
+              <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "flex-start", gap: 2 }}>
+                <Box>
+                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                    {resourceLabel(s.resourceId)}
+                    {s.players ? ` · ${s.players}p` : ""}
+                  </Typography>
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    {new Date(s.startedAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
+                    {" · "}
+                    {s.endedAt ? formatElapsed(s.startedAt, new Date(s.endedAt)) : ""}
+                    {s.phone ? ` · ${maskPhone(s.phone)}` : ""}
+                  </Typography>
+                </Box>
+                <Box sx={{ textAlign: "right", flexShrink: 0 }}>
+                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                    ₹{s.amount ?? 0}
+                  </Typography>
+                  {s.discountAmount > 0 && (
+                    <Typography variant="caption" sx={{ color: "#F2C744" }}>
+                      -₹{s.discountAmount} {s.discountReason}
+                    </Typography>
+                  )}
+                </Box>
+              </Stack>
+            </Paper>
+          ))}
+        </Stack>
+      )}
     </Box>
   );
 }
