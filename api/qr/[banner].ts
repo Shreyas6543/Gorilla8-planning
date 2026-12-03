@@ -11,10 +11,10 @@
 //
 // This banner is currently a "coming soon" banner, pre-launch — so instead
 // of redirecting straight to the Google Maps pin (not very useful before
-// the venue is even open), this redirects to the customer-facing landing
-// page, which offers "Get Directions" AND "Claim My ₹100 →" (welcome
-// credit wallet) as two separate, individually trackable actions. The Maps
-// link itself lives on that page, not here.
+// the venue is even open), this redirects to the customer-facing
+// RewardsPage, which offers "Get Directions" AND "Claim My ₹100 →"
+// (welcome credit wallet) as two separate, individually trackable actions.
+// The Maps link itself lives on that page, not here.
 //
 // As of 2026-12-03, that page lives in a SEPARATE repo (gorilla8-site,
 // deployed to gorilla8.app) — split out from this one so a customer
@@ -25,9 +25,15 @@
 // lived in this same app. Printed banners still encode THIS URL
 // (gorilla8-planning.vercel.app/api/qr/<id>) unchanged — only what's
 // behind it changed, again.
+//
+// Deliberately `/rewards`, NOT the bare domain root — gorilla8-site's `/`
+// is now a full homepage (hours, pricing, café, directions), and a banner
+// scanner should land straight on the welcome-credit offer with zero
+// scrolling, not have to find it on a longer page. See HomePage.tsx and
+// RewardsPage.tsx in that repo.
 import { createClient } from "@supabase/supabase-js";
 
-const LANDING_URL = "https://gorilla8.app";
+const LANDING_URL = "https://gorilla8.app/rewards";
 
 // Reuses the same two env vars the Vite client already uses (see
 // src/lib/supabaseClient.ts) — the VITE_ prefix only matters for Vite's
@@ -76,6 +82,6 @@ export default async function handler(req: any, res: any) {
     }
   }
 
-  res.writeHead(302, { Location: `${LANDING_URL}/?banner=${encodeURIComponent(bannerId)}` });
+  res.writeHead(302, { Location: `${LANDING_URL}?banner=${encodeURIComponent(bannerId)}` });
   res.end();
 }
