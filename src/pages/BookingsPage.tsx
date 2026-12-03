@@ -68,10 +68,15 @@ export function BookingsPage() {
   const [redeemAmount, setRedeemAmount] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pageError, setPageError] = useState<string | null>(null);
 
   async function refresh() {
     const active = await loadActiveSessions();
-    if (!active) return;
+    if (!active) {
+      setPageError("Couldn't load sessions — the `sessions` table may not be set up in Supabase yet (see CLAUDE.md).");
+      return;
+    }
+    setPageError(null);
     const map: Record<string, Session> = {};
     for (const s of active) map[s.resourceId] = s;
     setSessionsByResource(map);
@@ -113,7 +118,12 @@ export function BookingsPage() {
     const created = await startSession(resource.id, resource.type, players);
     setBusy(false);
     setStartDialog(null);
-    if (created) setSessionsByResource((prev) => ({ ...prev, [resource.id]: created }));
+    if (created) {
+      setSessionsByResource((prev) => ({ ...prev, [resource.id]: created }));
+      setPageError(null);
+    } else {
+      setPageError("Couldn't start the session — the `sessions` table may not be set up in Supabase yet (see CLAUDE.md).");
+    }
   }
 
   async function handleWalletLookup() {
@@ -210,6 +220,14 @@ export function BookingsPage() {
     <Box sx={{ minHeight: "100vh", bgcolor: "background.default", pb: 8 }}>
       <Container maxWidth="md" sx={{ pt: { xs: 4, md: 6 } }}>
         <PageHeader subtitle="Start and end pool table / PS5 sessions, with Happy Hour billing and wallet redemption at checkout." />
+
+        {pageError && (
+          <Paper elevation={0} sx={{ p: 2, borderRadius: 3, mb: 3, border: "1px solid rgba(255,107,107,0.3)" }}>
+            <Typography variant="body2" sx={{ color: "#FF6B6B" }}>
+              {pageError}
+            </Typography>
+          </Paper>
+        )}
 
         <Stack spacing={4}>
           <ResourceGroup
