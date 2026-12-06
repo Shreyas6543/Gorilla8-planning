@@ -190,6 +190,33 @@ export async function loadQrActions(): Promise<QrAction[] | null> {
   }
 }
 
+// Manual per-customer cleanup (e.g. a test number, or someone asking to be
+// forgotten) — WalletAdminPage.tsx's "Delete this user" button. Deletes
+// everywhere a phone number actually appears: `wallet_transactions` and
+// `sessions` (only set there if a booking's checkout redeemed their
+// wallet) first, then the `leads` row itself. Deliberately does NOT touch
+// `qr_scans`/`qr_actions` — those tables have no phone column at all
+// (scans are intentionally anonymous until someone claims a wallet), so
+// there's no "their scan data" to reach from a phone number.
+export type DeleteCustomerResult = { ok: true } | { ok: false; reason: "not_found" | "error" };
+
+export async function deleteCustomerData(rawPhone: string): Promise<DeleteCustomerResult> {
+  const phone = normalizePhone(rawPhone);
+  if (!phone || !isSupabaseConfigured || !supabase) return { ok: false, reason: "error" };
+  try {
+    const existing = await supabase.from("leads").select("phone").eq("phone", phone).maybeSingle();
+    if (!existing.data) return { ok: false, reason: "not_found" };
+
+    await supabase.from("wallet_transactions").delete().eq("phone", phone);
+    await supabase.from("sessions").delete().eq("phone", phone);
+    const { error } = await supabase.from("leads").delete().eq("phone", phone);
+    if (error) return { ok: false, reason: "error" };
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: "error" };
+  }
+}
+
 export interface Lead extends Wallet {
   id: number;
 }

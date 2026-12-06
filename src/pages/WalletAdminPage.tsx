@@ -1,5 +1,18 @@
 import { useState } from "react";
-import { Box, Button, Container, Divider, Paper, Stack, TextField, Typography } from "@mui/material";
+import {
+  Box,
+  Button,
+  Container,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  Paper,
+  Stack,
+  TextField,
+  Typography,
+} from "@mui/material";
 import { PageHeader } from "../components/PageHeader";
 import { useAdmin } from "../state/adminAuth";
 import {
@@ -7,6 +20,7 @@ import {
   redeemCredit,
   addCredit,
   loadWalletTransactions,
+  deleteCustomerData,
   type Wallet,
   type WalletTransaction,
 } from "../lib/qrFunnel";
@@ -30,6 +44,7 @@ export function WalletAdminPage() {
   const [addReason, setAddReason] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   async function handleLookup() {
     setStatus(null);
@@ -68,6 +83,22 @@ export function WalletAdminPage() {
       setStatus("Wallet not found — it may have changed since you looked it up.");
     } else {
       setStatus("Something went wrong — try again.");
+    }
+  }
+
+  async function handleDelete() {
+    if (!wallet || wallet === "not_found") return;
+    setBusy(true);
+    const result = await deleteCustomerData(wallet.phone);
+    setBusy(false);
+    setDeleteConfirmOpen(false);
+    if (result.ok) {
+      setStatus(`Deleted ${wallet.phone} and all their wallet/booking data.`);
+      setWallet(null);
+      setTransactions([]);
+      setPhone("");
+    } else {
+      setStatus("Couldn't delete — try again.");
     }
   }
 
@@ -213,6 +244,20 @@ export function WalletAdminPage() {
                     </Stack>
                   </Paper>
                 )}
+
+                <Paper elevation={0} sx={{ p: { xs: 2, md: 3 }, borderRadius: 4, border: "1px solid rgba(255,107,107,0.25)" }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 0.5 }}>
+                    Delete this user
+                  </Typography>
+                  <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
+                    Removes their wallet, credit balance, and transaction/booking history permanently. Doesn't touch
+                    QR scan counts — those have no phone number attached, so there's nothing of theirs to remove
+                    there.
+                  </Typography>
+                  <Button variant="outlined" color="error" onClick={() => setDeleteConfirmOpen(true)} disabled={busy}>
+                    Delete {wallet.phone} &amp; all their data
+                  </Button>
+                </Paper>
               </>
             )}
 
@@ -224,6 +269,22 @@ export function WalletAdminPage() {
           </Stack>
         )}
       </Container>
+
+      <Dialog open={deleteConfirmOpen} onClose={() => setDeleteConfirmOpen(false)} fullWidth maxWidth="xs">
+        <DialogTitle>Delete {wallet && wallet !== "not_found" ? wallet.phone : ""}?</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+            This permanently removes their wallet, credit balance, and every transaction/booking tied to this phone
+            number. This can't be undone.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteConfirmOpen(false)}>Cancel</Button>
+          <Button variant="contained" color="error" onClick={handleDelete} disabled={busy}>
+            Delete permanently
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }
