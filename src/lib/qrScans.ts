@@ -87,27 +87,7 @@ export function locationLabel(scan: QrScan): string {
   return scan.country || "Unknown";
 }
 
-// Scans per calendar day (local to the browser viewing the dashboard),
-// oldest first — for a simple trend chart. Returns the last `days` days
-// even if some had zero scans, so the chart doesn't silently skip gaps.
-export function scansByDay(scans: QrScan[], days = 14): { date: string; count: number }[] {
-  const counts = new Map<string, number>();
-  for (const scan of scans) {
-    const day = scan.scannedAt.slice(0, 10); // YYYY-MM-DD
-    counts.set(day, (counts.get(day) ?? 0) + 1);
-  }
-  const result: { date: string; count: number }[] = [];
-  const today = new Date();
-  for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(today);
-    d.setDate(d.getDate() - i);
-    const key = d.toISOString().slice(0, 10);
-    result.push({ date: key, count: counts.get(key) ?? 0 });
-  }
-  return result;
-}
-
-// Generalized version of scansByDay — QrScansPage.tsx's chart used to be
+// Generalized day/hour bucketing for the chart — QrScansPage.tsx used to be
 // hardcoded to "last 14 days." Per Shreyas: "I want to do it in a way like
 // dynamically where I can select the range... 24 hours, 6 hours, 1 day, 2
 // day, 3 day or like the date range." Hour-level ranges bucket by hour
@@ -137,12 +117,27 @@ function startOfDay(d: Date): Date {
   return r;
 }
 
+// Local-time components, NOT d.toISOString() — this was the bug behind
+// "claims started Dec 6 but the chart only shows Dec 7/8": toISOString()
+// always renders UTC, so a LOCAL midnight bucket boundary (IST is
+// UTC+5:30) converts to 18:30 the PREVIOUS UTC day, shifting every
+// day-bucket's lookup key back by one calendar day relative to its visible
+// label. Building the key from getFullYear/getMonth/getDate (and getHours
+// for the hourly version) instead keeps bucket generation and the actual
+// scan timestamps on the same (local) clock throughout.
 function hourKey(d: Date): string {
-  return d.toISOString().slice(0, 13); // YYYY-MM-DDTHH
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const h = String(d.getHours()).padStart(2, "0");
+  return `${y}-${m}-${day}T${h}`;
 }
 
 function dayKey(d: Date): string {
-  return d.toISOString().slice(0, 10); // YYYY-MM-DD
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 function hourLabel(d: Date): string {

@@ -282,7 +282,7 @@ export function QrScansPage() {
       </Paper>
 
       <Paper elevation={0} sx={{ p: { xs: 2, md: 3 }, borderRadius: 4 }}>
-        <Typography variant="h6" sx={{ fontWeight: 800, mb: 1 }}>
+        <Typography variant="h6" sx={{ fontWeight: 800, mb: 1.5 }}>
           Recent scans
         </Typography>
         {recent.length === 0 ? (
@@ -291,22 +291,64 @@ export function QrScansPage() {
           </Typography>
         ) : (
           <Box sx={{ overflowX: "auto" }}>
-            <Table size="small">
+            <Table
+              size="small"
+              sx={{
+                borderCollapse: "separate",
+                borderSpacing: "0 6px",
+                "& .MuiTableCell-root": { border: "none", py: 1 },
+              }}
+            >
               <TableHead>
                 <TableRow>
-                  <TableCell>When</TableCell>
-                  <TableCell>Banner</TableCell>
-                  <TableCell>Location</TableCell>
-                  <TableCell>Device</TableCell>
+                  <TableCell sx={{ color: "text.secondary", fontWeight: 700, fontSize: "0.72rem", letterSpacing: "0.04em", textTransform: "uppercase" }}>
+                    When
+                  </TableCell>
+                  <TableCell sx={{ color: "text.secondary", fontWeight: 700, fontSize: "0.72rem", letterSpacing: "0.04em", textTransform: "uppercase" }}>
+                    Banner
+                  </TableCell>
+                  <TableCell sx={{ color: "text.secondary", fontWeight: 700, fontSize: "0.72rem", letterSpacing: "0.04em", textTransform: "uppercase" }}>
+                    Location
+                  </TableCell>
+                  <TableCell sx={{ color: "text.secondary", fontWeight: 700, fontSize: "0.72rem", letterSpacing: "0.04em", textTransform: "uppercase" }}>
+                    Device
+                  </TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
                 {recent.map((s) => (
-                  <TableRow key={s.id}>
-                    <TableCell>{new Date(s.scannedAt).toLocaleString("en-IN")}</TableCell>
-                    <TableCell>{KNOWN_BANNERS.find((b) => b.id === s.bannerId)?.label ?? s.bannerId}</TableCell>
-                    <TableCell>{locationLabel(s)}</TableCell>
-                    <TableCell>{deviceLabel(s.userAgent)}</TableCell>
+                  <TableRow
+                    key={s.id}
+                    sx={{
+                      bgcolor: "rgba(255,255,255,0.03)",
+                      "& td:first-of-type": { borderTopLeftRadius: 8, borderBottomLeftRadius: 8 },
+                      "& td:last-of-type": { borderTopRightRadius: 8, borderBottomRightRadius: 8 },
+                    }}
+                  >
+                    <TableCell sx={{ color: "text.secondary", fontSize: "0.85rem", whiteSpace: "nowrap" }}>
+                      {new Date(s.scannedAt).toLocaleString("en-IN", {
+                        day: "numeric",
+                        month: "short",
+                        hour: "numeric",
+                        minute: "2-digit",
+                      })}
+                    </TableCell>
+                    <TableCell>
+                      <Chip
+                        label={KNOWN_BANNERS.find((b) => b.id === s.bannerId)?.label ?? s.bannerId}
+                        size="small"
+                        sx={{ bgcolor: "rgba(57,255,136,0.1)", color: "#39FF88", fontWeight: 600, height: 22 }}
+                      />
+                    </TableCell>
+                    <TableCell sx={{ color: "text.secondary", fontSize: "0.85rem" }}>{locationLabel(s)}</TableCell>
+                    <TableCell>
+                      <Chip
+                        label={deviceLabel(s.userAgent)}
+                        size="small"
+                        variant="outlined"
+                        sx={{ borderColor: "rgba(255,255,255,0.15)", color: "text.secondary", height: 22 }}
+                      />
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
