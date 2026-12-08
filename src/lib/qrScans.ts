@@ -106,3 +106,107 @@ export function scansByDay(scans: QrScan[], days = 14): { date: string; count: n
   }
   return result;
 }
+
+// Generalized version of scansByDay — QrScansPage.tsx's chart used to be
+// hardcoded to "last 14 days." Per Shreyas: "I want to do it in a way like
+// dynamically where I can select the range... 24 hours, 6 hours, 1 day, 2
+// day, 3 day or like the date range." Hour-level ranges bucket by hour
+// (fine enough to see a same-day Instagram-push spike); day-level ranges
+// bucket by day; a custom from/to range auto-picks hourly buckets for a
+// short span (<=2 days) and daily buckets for a longer one, so a 1-day
+// custom range isn't flattened into one single bar.
+export type ChartRange =
+  | { kind: "hours"; hours: number }
+  | { kind: "days"; days: number }
+  | { kind: "custom"; from: string; to: string }; // from/to as YYYY-MM-DD, inclusive
+
+export interface ChartBucket {
+  label: string;
+  count: number;
+}
+
+function startOfHour(d: Date): Date {
+  const r = new Date(d);
+  r.setMinutes(0, 0, 0);
+  return r;
+}
+
+function startOfDay(d: Date): Date {
+  const r = new Date(d);
+  r.setHours(0, 0, 0, 0);
+  return r;
+}
+
+function hourKey(d: Date): string {
+  return d.toISOString().slice(0, 13); // YYYY-MM-DDTHH
+}
+
+function dayKey(d: Date): string {
+  return d.toISOString().slice(0, 10); // YYYY-MM-DD
+}
+
+function hourLabel(d: Date): string {
+  return d.toLocaleTimeString("en-IN", { hour: "numeric", hour12: true });
+}
+
+function dayLabel(d: Date): string {
+  return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+}
+
+function countByKey(scans: QrScan[], keyFn: (d: Date) => string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const scan of scans) {
+    const key = keyFn(new Date(scan.scannedAt));
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function scansByRange(scans: QrScan[], range: ChartRange): ChartBucket[] {
+  if (range.kind === "hours") {
+    const counts = countByKey(scans, hourKey);
+    const result: ChartBucket[] = [];
+    const nowHour = startOfHour(new Date());
+    for (let i = range.hours - 1; i >= 0; i--) {
+      const d = new Date(nowHour);
+      d.setHours(d.getHours() - i);
+      result.push({ label: hourLabel(d), count: counts.get(hourKey(d)) ?? 0 });
+    }
+    return result;
+  }
+
+  if (range.kind === "days") {
+    const counts = countByKey(scans, dayKey);
+    const result: ChartBucket[] = [];
+    const today = startOfDay(new Date());
+    for (let i = range.days - 1; i >= 0; i--) {
+      const d = new Date(today);
+      d.setDate(d.getDate() - i);
+      result.push({ label: dayLabel(d), count: counts.get(dayKey(d)) ?? 0 });
+    }
+    return result;
+  }
+
+  // Custom from/to — hourly buckets for a short span, daily for a longer one.
+  const from = startOfDay(new Date(range.from));
+  const to = startOfDay(new Date(range.to));
+  const spanDays = Math.max(0, Math.round((to.getTime() - from.getTime()) / 86400000));
+
+  if (spanDays <= 2) {
+    const toHour = new Date(to);
+    toHour.setHours(23, 0, 0, 0);
+    const counts = countByKey(scans, hourKey);
+    const result: ChartBucket[] = [];
+    for (let d = new Date(from); d.getTime() <= toHour.getTime(); d.setHours(d.getHours() + 1)) {
+      result.push({ label: hourLabel(d), count: counts.get(hourKey(d)) ?? 0 });
+    }
+    return result;
+  }
+
+  const counts = countByKey(scans, dayKey);
+  const result: ChartBucket[] = [];
+  for (let d = new Date(from); d.getTime() <= to.getTime(); d.setDate(d.getDate() + 1)) {
+    result.push({ label: dayLabel(d), count: counts.get(dayKey(d)) ?? 0 });
+  }
+  return result;
+}

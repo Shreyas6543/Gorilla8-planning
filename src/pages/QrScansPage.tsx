@@ -1,11 +1,24 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { Box, Container, Paper, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from "@mui/material";
+import {
+  Box,
+  Chip,
+  Container,
+  Paper,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableRow,
+  TextField,
+  Typography,
+} from "@mui/material";
 import { BarChart } from "@mui/x-charts/BarChart";
 import { PageHeader } from "../components/PageHeader";
 import { MetricCard } from "../components/MetricCard";
 import { useAdmin } from "../state/adminAuth";
-import { loadQrScans, countsByBanner, deviceLabel, locationLabel, scansByDay, type QrScan } from "../lib/qrScans";
+import { loadQrScans, countsByBanner, deviceLabel, locationLabel, scansByRange, type QrScan, type ChartRange } from "../lib/qrScans";
 import { loadQrActions, loadLeads, loadRedeemedPhones, type QrAction, type Lead } from "../lib/qrFunnel";
 
 // The two banners currently live — add to this list as new banners go up.
@@ -35,12 +48,33 @@ const KNOWN_BANNERS: { id: string; label: string }[] = [
 // running in local `npm run dev`).
 const QR_BASE_URL = "https://gorilla8-planning.vercel.app";
 
+// Quick presets for the chart's range picker — "I want to do it in a way
+// like dynamically where I can select the range for the x-axis... 24
+// hours, 6 hours, 1 day, 2 day, 3 day" per Shreyas, plus a couple of longer
+// day-count presets (7/14/30) since a 1-3 day daily-bucketed chart alone is
+// only 1-3 bars. A "Custom" option below these two date inputs for an
+// arbitrary from/to range.
+const RANGE_PRESETS: { label: string; range: ChartRange }[] = [
+  { label: "6h", range: { kind: "hours", hours: 6 } },
+  { label: "24h", range: { kind: "hours", hours: 24 } },
+  { label: "1d", range: { kind: "days", days: 1 } },
+  { label: "2d", range: { kind: "days", days: 2 } },
+  { label: "3d", range: { kind: "days", days: 3 } },
+  { label: "7d", range: { kind: "days", days: 7 } },
+  { label: "14d", range: { kind: "days", days: 14 } },
+  { label: "30d", range: { kind: "days", days: 30 } },
+];
+
 export function QrScansPage() {
   const { isAdmin } = useAdmin();
   const [scans, setScans] = useState<QrScan[] | null | "loading">("loading");
   const [actions, setActions] = useState<QrAction[] | null | "loading">("loading");
   const [leads, setLeads] = useState<Lead[] | null | "loading">("loading");
   const [redeemedPhones, setRedeemedPhones] = useState<Set<string> | null>(null);
+  const [range, setRange] = useState<ChartRange>({ kind: "days", days: 14 });
+  const [customMode, setCustomMode] = useState(false);
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
 
   useEffect(() => {
     loadQrScans().then(setScans);
@@ -92,7 +126,7 @@ export function QrScansPage() {
   const extraBanners = banners.filter((b) => !knownIds.has(b.bannerId));
   const todayKey = new Date().toISOString().slice(0, 10);
   const todayCount = scans.filter((s) => s.scannedAt.slice(0, 10) === todayKey).length;
-  const dayData = scansByDay(scans, 14);
+  const chartData = scansByRange(scans, range);
   const recent = scans.slice(0, 25);
   const directionsClicks = Array.isArray(actions) ? actions.filter((a) => a.action === "directions").length : 0;
   const leadCount = Array.isArray(leads) ? leads.length : 0;
@@ -177,14 +211,66 @@ export function QrScansPage() {
       </Paper>
 
       <Paper elevation={0} sx={{ p: { xs: 2, md: 3 }, borderRadius: 4 }}>
-        <Typography variant="h6" sx={{ fontWeight: 800, mb: 0.5 }}>
-          Scans per day — last 14 days
+        <Typography variant="h6" sx={{ fontWeight: 800, mb: 1.5 }}>
+          Scans over time
         </Typography>
+        <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1, mb: 2 }}>
+          {RANGE_PRESETS.map((p) => (
+            <Chip
+              key={p.label}
+              label={p.label}
+              clickable
+              size="small"
+              onClick={() => {
+                setCustomMode(false);
+                setRange(p.range);
+              }}
+              color={!customMode && JSON.stringify(range) === JSON.stringify(p.range) ? "primary" : "default"}
+              sx={!customMode && JSON.stringify(range) === JSON.stringify(p.range) ? { color: "#04140a", fontWeight: 700 } : undefined}
+            />
+          ))}
+          <Chip
+            label="Custom range"
+            clickable
+            size="small"
+            onClick={() => setCustomMode(true)}
+            color={customMode ? "primary" : "default"}
+            sx={customMode ? { color: "#04140a", fontWeight: 700 } : undefined}
+          />
+        </Stack>
+
+        {customMode && (
+          <Stack direction="row" spacing={1.5} sx={{ mb: 2 }}>
+            <TextField
+              type="date"
+              size="small"
+              label="From"
+              value={customFrom}
+              onChange={(e) => {
+                setCustomFrom(e.target.value);
+                if (e.target.value && customTo) setRange({ kind: "custom", from: e.target.value, to: customTo });
+              }}
+              slotProps={{ inputLabel: { shrink: true } }}
+            />
+            <TextField
+              type="date"
+              size="small"
+              label="To"
+              value={customTo}
+              onChange={(e) => {
+                setCustomTo(e.target.value);
+                if (customFrom && e.target.value) setRange({ kind: "custom", from: customFrom, to: e.target.value });
+              }}
+              slotProps={{ inputLabel: { shrink: true } }}
+            />
+          </Stack>
+        )}
+
         <Box sx={{ width: "100%", height: 280 }}>
           <BarChart
             height={280}
-            series={[{ data: dayData.map((d) => d.count), label: "Scans", color: "#39FF88" }]}
-            xAxis={[{ data: dayData.map((d) => d.date.slice(5)), scaleType: "band" }]}
+            series={[{ data: chartData.map((d) => d.count), label: "Scans", color: "#39FF88" }]}
+            xAxis={[{ data: chartData.map((d) => d.label), scaleType: "band" }]}
             grid={{ horizontal: true }}
             sx={{
               "& .MuiChartsAxis-tickLabel": { fill: "#9AA4B2" },
