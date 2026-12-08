@@ -18,8 +18,8 @@ import { BarChart } from "@mui/x-charts/BarChart";
 import { PageHeader } from "../components/PageHeader";
 import { MetricCard } from "../components/MetricCard";
 import { useAdmin } from "../state/adminAuth";
-import { loadQrScans, countsByBanner, deviceLabel, locationLabel, scansByRange, type QrScan, type ChartRange } from "../lib/qrScans";
-import { loadQrActions, loadLeads, loadRedeemedPhones, type QrAction, type Lead } from "../lib/qrFunnel";
+import { loadQrScans, countsByBanner, deviceLabel, locationLabel, bucketTimestamps, type QrScan, type ChartRange } from "../lib/qrScans";
+import { loadQrActions, loadLeads, loadRedeemedPhones, loadRedemptions, type QrAction, type Lead, type Redemption } from "../lib/qrFunnel";
 
 // The two banners currently live — add to this list as new banners go up.
 // Must match the slugs printed on each banner's actual QR code (encoded as
@@ -71,6 +71,7 @@ export function QrScansPage() {
   const [actions, setActions] = useState<QrAction[] | null | "loading">("loading");
   const [leads, setLeads] = useState<Lead[] | null | "loading">("loading");
   const [redeemedPhones, setRedeemedPhones] = useState<Set<string> | null>(null);
+  const [redemptions, setRedemptions] = useState<Redemption[] | null>(null);
   const [range, setRange] = useState<ChartRange>({ kind: "days", days: 14 });
   const [customMode, setCustomMode] = useState(false);
   const [customFrom, setCustomFrom] = useState("");
@@ -81,6 +82,7 @@ export function QrScansPage() {
     loadQrActions().then(setActions);
     loadLeads().then(setLeads);
     loadRedeemedPhones().then(setRedeemedPhones);
+    loadRedemptions().then(setRedemptions);
   }, []);
 
   if (scans === "loading") {
@@ -126,8 +128,16 @@ export function QrScansPage() {
   const extraBanners = banners.filter((b) => !knownIds.has(b.bannerId));
   const todayKey = new Date().toISOString().slice(0, 10);
   const todayCount = scans.filter((s) => s.scannedAt.slice(0, 10) === todayKey).length;
-  const chartData = scansByRange(scans, range);
-  const recent = scans.slice(0, 25);
+  // Claims and redemptions lead this chart — scans are real signal but
+  // claims/redemptions are the actual business outcome, per Shreyas: "my
+  // main data is with the claims... redeemed data is the much important
+  // part." All three bucket identically (same bucketTimestamps call) so
+  // they line up on one x-axis.
+  const claimsChartData = bucketTimestamps(Array.isArray(leads) ? leads.map((l) => l.createdAt) : [], range);
+  const redemptionsChartData = bucketTimestamps(redemptions ? redemptions.map((r) => r.createdAt) : [], range);
+  const scansChartData = bucketTimestamps(scans.map((s) => s.scannedAt), range);
+  const recentScans = scans.slice(0, 25);
+  const recentRedemptions = redemptions ? redemptions.slice(0, 25) : [];
   const directionsClicks = Array.isArray(actions) ? actions.filter((a) => a.action === "directions").length : 0;
   const leadCount = Array.isArray(leads) ? leads.length : 0;
   const outstandingCredit = Array.isArray(leads) ? leads.reduce((sum, l) => sum + l.creditBalance, 0) : 0;
@@ -212,7 +222,7 @@ export function QrScansPage() {
 
       <Paper elevation={0} sx={{ p: { xs: 2, md: 3 }, borderRadius: 4 }}>
         <Typography variant="h6" sx={{ fontWeight: 800, mb: 1.5 }}>
-          Scans over time
+          Claims &amp; redemptions over time
         </Typography>
         <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1, mb: 2 }}>
           {RANGE_PRESETS.map((p) => (
@@ -266,26 +276,146 @@ export function QrScansPage() {
           </Stack>
         )}
 
-        <Box sx={{ width: "100%", height: 280 }}>
+        <Box sx={{ width: "100%", height: 300 }}>
           <BarChart
-            height={280}
-            series={[{ data: chartData.map((d) => d.count), label: "Scans", color: "#39FF88" }]}
-            xAxis={[{ data: chartData.map((d) => d.label), scaleType: "band" }]}
+            height={300}
+            series={[
+              { data: claimsChartData.map((d) => d.count), label: "Claims", color: "#F2C744" },
+              { data: redemptionsChartData.map((d) => d.count), label: "Redeemed", color: "#3DB2FF" },
+              { data: scansChartData.map((d) => d.count), label: "Scans", color: "rgba(57,255,136,0.45)" },
+            ]}
+            xAxis={[{ data: claimsChartData.map((d) => d.label), scaleType: "band" }]}
             grid={{ horizontal: true }}
             sx={{
               "& .MuiChartsAxis-tickLabel": { fill: "#9AA4B2" },
               "& .MuiChartsAxis-label": { fill: "#9AA4B2" },
               "& .MuiChartsAxis-line, & .MuiChartsAxis-tick": { stroke: "rgba(255,255,255,0.15)" },
+              "& .MuiChartsLegend-series text": { fill: "#9AA4B2 !important" },
             }}
           />
         </Box>
       </Paper>
 
-      <Paper elevation={0} sx={{ p: { xs: 2, md: 3 }, borderRadius: 4 }}>
+      <Paper elevation={0} sx={{ p: { xs: 2, md: 3 }, borderRadius: 4, border: "1px solid rgba(242,199,68,0.25)" }}>
         <Typography variant="h6" sx={{ fontWeight: 800, mb: 1.5 }}>
+          Recent claims ({leadCount})
+        </Typography>
+        {!isAdmin ? (
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+            Phone numbers are only shown in admin mode (tap the logo 5 times) — these counts are visible to
+            everyone, the actual contact list isn't. To redeem or add credit, use the Wallet Admin page.
+          </Typography>
+        ) : !Array.isArray(leads) || leads.length === 0 ? (
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+            No one has claimed a welcome credit yet.
+          </Typography>
+        ) : (
+          <Box sx={{ overflowX: "auto" }}>
+            <Table
+              size="small"
+              sx={{ borderCollapse: "separate", borderSpacing: "0 6px", "& .MuiTableCell-root": { border: "none", py: 1 } }}
+            >
+              <TableHead>
+                <TableRow>
+                  {["When", "Phone", "Banner", "Balance"].map((h) => (
+                    <TableCell
+                      key={h}
+                      sx={{ color: "text.secondary", fontWeight: 700, fontSize: "0.72rem", letterSpacing: "0.04em", textTransform: "uppercase" }}
+                    >
+                      {h}
+                    </TableCell>
+                  ))}
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {leads.slice(0, 25).map((lead) => (
+                  <TableRow
+                    key={lead.id}
+                    sx={{
+                      bgcolor: "rgba(242,199,68,0.06)",
+                      "& td:first-of-type": { borderTopLeftRadius: 8, borderBottomLeftRadius: 8 },
+                      "& td:last-of-type": { borderTopRightRadius: 8, borderBottomRightRadius: 8 },
+                    }}
+                  >
+                    <TableCell sx={{ color: "text.secondary", fontSize: "0.85rem", whiteSpace: "nowrap" }}>
+                      {new Date(lead.createdAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
+                    </TableCell>
+                    <TableCell sx={{ fontWeight: 600 }}>{lead.phone}</TableCell>
+                    <TableCell>
+                      <Chip
+                        label={KNOWN_BANNERS.find((b) => b.id === lead.bannerId)?.label ?? lead.bannerId ?? "—"}
+                        size="small"
+                        sx={{ bgcolor: "rgba(242,199,68,0.12)", color: "#F2C744", fontWeight: 600, height: 22 }}
+                      />
+                    </TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>₹{lead.creditBalance}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </Box>
+        )}
+      </Paper>
+
+      <Paper elevation={0} sx={{ p: { xs: 2, md: 3 }, borderRadius: 4, border: "1px solid rgba(61,178,255,0.25)" }}>
+        <Typography variant="h6" sx={{ fontWeight: 800, mb: 1.5 }}>
+          Recent redemptions ({redeemedCount})
+        </Typography>
+        {!isAdmin ? (
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+            Phone numbers are only shown in admin mode (tap the logo 5 times).
+          </Typography>
+        ) : !redemptions || redemptions.length === 0 ? (
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+            No redemptions yet.
+          </Typography>
+        ) : (
+          <Box sx={{ overflowX: "auto" }}>
+            <Table
+              size="small"
+              sx={{ borderCollapse: "separate", borderSpacing: "0 6px", "& .MuiTableCell-root": { border: "none", py: 1 } }}
+            >
+              <TableHead>
+                <TableRow>
+                  {["When", "Phone", "Amount", "Reason"].map((h) => (
+                    <TableCell
+                      key={h}
+                      sx={{ color: "text.secondary", fontWeight: 700, fontSize: "0.72rem", letterSpacing: "0.04em", textTransform: "uppercase" }}
+                    >
+                      {h}
+                    </TableCell>
+                  ))}
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {recentRedemptions.map((r, i) => (
+                  <TableRow
+                    key={i}
+                    sx={{
+                      bgcolor: "rgba(61,178,255,0.06)",
+                      "& td:first-of-type": { borderTopLeftRadius: 8, borderBottomLeftRadius: 8 },
+                      "& td:last-of-type": { borderTopRightRadius: 8, borderBottomRightRadius: 8 },
+                    }}
+                  >
+                    <TableCell sx={{ color: "text.secondary", fontSize: "0.85rem", whiteSpace: "nowrap" }}>
+                      {new Date(r.createdAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
+                    </TableCell>
+                    <TableCell sx={{ fontWeight: 600 }}>{r.phone}</TableCell>
+                    <TableCell sx={{ fontWeight: 700, color: "#3DB2FF" }}>₹{r.amount}</TableCell>
+                    <TableCell sx={{ color: "text.secondary" }}>{r.reason}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </Box>
+        )}
+      </Paper>
+
+      <Paper elevation={0} sx={{ p: { xs: 2, md: 3 }, borderRadius: 4 }}>
+        <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1.5, color: "text.secondary" }}>
           Recent scans
         </Typography>
-        {recent.length === 0 ? (
+        {recentScans.length === 0 ? (
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
             No scans logged yet.
           </Typography>
@@ -301,31 +431,27 @@ export function QrScansPage() {
             >
               <TableHead>
                 <TableRow>
-                  <TableCell sx={{ color: "text.secondary", fontWeight: 700, fontSize: "0.72rem", letterSpacing: "0.04em", textTransform: "uppercase" }}>
-                    When
-                  </TableCell>
-                  <TableCell sx={{ color: "text.secondary", fontWeight: 700, fontSize: "0.72rem", letterSpacing: "0.04em", textTransform: "uppercase" }}>
-                    Banner
-                  </TableCell>
-                  <TableCell sx={{ color: "text.secondary", fontWeight: 700, fontSize: "0.72rem", letterSpacing: "0.04em", textTransform: "uppercase" }}>
-                    Location
-                  </TableCell>
-                  <TableCell sx={{ color: "text.secondary", fontWeight: 700, fontSize: "0.72rem", letterSpacing: "0.04em", textTransform: "uppercase" }}>
-                    Device
-                  </TableCell>
+                  {["When", "Banner", "Location", "Device"].map((h) => (
+                    <TableCell
+                      key={h}
+                      sx={{ color: "text.secondary", fontWeight: 700, fontSize: "0.7rem", letterSpacing: "0.04em", textTransform: "uppercase" }}
+                    >
+                      {h}
+                    </TableCell>
+                  ))}
                 </TableRow>
               </TableHead>
               <TableBody>
-                {recent.map((s) => (
+                {recentScans.map((s) => (
                   <TableRow
                     key={s.id}
                     sx={{
-                      bgcolor: "rgba(255,255,255,0.03)",
+                      bgcolor: "rgba(255,255,255,0.02)",
                       "& td:first-of-type": { borderTopLeftRadius: 8, borderBottomLeftRadius: 8 },
                       "& td:last-of-type": { borderTopRightRadius: 8, borderBottomRightRadius: 8 },
                     }}
                   >
-                    <TableCell sx={{ color: "text.secondary", fontSize: "0.85rem", whiteSpace: "nowrap" }}>
+                    <TableCell sx={{ color: "text.secondary", fontSize: "0.82rem", whiteSpace: "nowrap" }}>
                       {new Date(s.scannedAt).toLocaleString("en-IN", {
                         day: "numeric",
                         month: "short",
@@ -337,57 +463,19 @@ export function QrScansPage() {
                       <Chip
                         label={KNOWN_BANNERS.find((b) => b.id === s.bannerId)?.label ?? s.bannerId}
                         size="small"
-                        sx={{ bgcolor: "rgba(57,255,136,0.1)", color: "#39FF88", fontWeight: 600, height: 22 }}
+                        variant="outlined"
+                        sx={{ borderColor: "rgba(255,255,255,0.15)", color: "text.secondary", height: 20, fontSize: "0.72rem" }}
                       />
                     </TableCell>
-                    <TableCell sx={{ color: "text.secondary", fontSize: "0.85rem" }}>{locationLabel(s)}</TableCell>
+                    <TableCell sx={{ color: "text.secondary", fontSize: "0.82rem" }}>{locationLabel(s)}</TableCell>
                     <TableCell>
                       <Chip
                         label={deviceLabel(s.userAgent)}
                         size="small"
                         variant="outlined"
-                        sx={{ borderColor: "rgba(255,255,255,0.15)", color: "text.secondary", height: 22 }}
+                        sx={{ borderColor: "rgba(255,255,255,0.15)", color: "text.secondary", height: 20, fontSize: "0.72rem" }}
                       />
                     </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </Box>
-        )}
-      </Paper>
-
-      <Paper elevation={0} sx={{ p: { xs: 2, md: 3 }, borderRadius: 4 }}>
-        <Typography variant="h6" sx={{ fontWeight: 800, mb: 1 }}>
-          Wallets ({leadCount})
-        </Typography>
-        {!isAdmin ? (
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            Phone numbers are only shown in admin mode (tap the logo 5 times) — these counts are visible to
-            everyone, the actual contact list isn't. To redeem or add credit, use the Wallet Admin page.
-          </Typography>
-        ) : !Array.isArray(leads) || leads.length === 0 ? (
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            No one has claimed a welcome credit yet.
-          </Typography>
-        ) : (
-          <Box sx={{ overflowX: "auto" }}>
-            <Table size="small">
-              <TableHead>
-                <TableRow>
-                  <TableCell>When</TableCell>
-                  <TableCell>Phone</TableCell>
-                  <TableCell>Banner</TableCell>
-                  <TableCell>Balance</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {leads.map((lead) => (
-                  <TableRow key={lead.id}>
-                    <TableCell>{new Date(lead.createdAt).toLocaleString("en-IN")}</TableCell>
-                    <TableCell>{lead.phone}</TableCell>
-                    <TableCell>{KNOWN_BANNERS.find((b) => b.id === lead.bannerId)?.label ?? lead.bannerId ?? "—"}</TableCell>
-                    <TableCell>₹{lead.creditBalance}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

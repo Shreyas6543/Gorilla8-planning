@@ -148,18 +148,23 @@ function dayLabel(d: Date): string {
   return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
 }
 
-function countByKey(scans: QrScan[], keyFn: (d: Date) => string): Map<string, number> {
+function countByKey(timestamps: string[], keyFn: (d: Date) => string): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const scan of scans) {
-    const key = keyFn(new Date(scan.scannedAt));
+  for (const ts of timestamps) {
+    const key = keyFn(new Date(ts));
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return counts;
 }
 
-export function scansByRange(scans: QrScan[], range: ChartRange): ChartBucket[] {
+// Generic bucketer over any list of ISO timestamps — scans, claims
+// (leads.createdAt), and redemptions (wallet_transactions.createdAt) all
+// use this, so the three series on QrScansPage.tsx's chart stay bucketed
+// identically and line up on the same x-axis. scansByRange() below is a
+// thin wrapper kept for the one spot that still deals in QrScan objects.
+export function bucketTimestamps(timestamps: string[], range: ChartRange): ChartBucket[] {
   if (range.kind === "hours") {
-    const counts = countByKey(scans, hourKey);
+    const counts = countByKey(timestamps, hourKey);
     const result: ChartBucket[] = [];
     const nowHour = startOfHour(new Date());
     for (let i = range.hours - 1; i >= 0; i--) {
@@ -171,7 +176,7 @@ export function scansByRange(scans: QrScan[], range: ChartRange): ChartBucket[] 
   }
 
   if (range.kind === "days") {
-    const counts = countByKey(scans, dayKey);
+    const counts = countByKey(timestamps, dayKey);
     const result: ChartBucket[] = [];
     const today = startOfDay(new Date());
     for (let i = range.days - 1; i >= 0; i--) {
@@ -190,7 +195,7 @@ export function scansByRange(scans: QrScan[], range: ChartRange): ChartBucket[] 
   if (spanDays <= 2) {
     const toHour = new Date(to);
     toHour.setHours(23, 0, 0, 0);
-    const counts = countByKey(scans, hourKey);
+    const counts = countByKey(timestamps, hourKey);
     const result: ChartBucket[] = [];
     for (let d = new Date(from); d.getTime() <= toHour.getTime(); d.setHours(d.getHours() + 1)) {
       result.push({ label: hourLabel(d), count: counts.get(hourKey(d)) ?? 0 });
@@ -198,10 +203,17 @@ export function scansByRange(scans: QrScan[], range: ChartRange): ChartBucket[] 
     return result;
   }
 
-  const counts = countByKey(scans, dayKey);
+  const counts = countByKey(timestamps, dayKey);
   const result: ChartBucket[] = [];
   for (let d = new Date(from); d.getTime() <= to.getTime(); d.setDate(d.getDate() + 1)) {
     result.push({ label: dayLabel(d), count: counts.get(dayKey(d)) ?? 0 });
   }
   return result;
+}
+
+export function scansByRange(scans: QrScan[], range: ChartRange): ChartBucket[] {
+  return bucketTimestamps(
+    scans.map((s) => s.scannedAt),
+    range,
+  );
 }

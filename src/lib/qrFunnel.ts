@@ -163,6 +163,38 @@ export async function loadRedeemedPhones(): Promise<Set<string> | null> {
   }
 }
 
+export interface Redemption {
+  phone: string;
+  amount: number; // positive magnitude, even though the underlying row is negative
+  reason: string;
+  createdAt: string;
+}
+
+// Every individual redemption event (not just which phones redeemed at
+// least once, unlike loadRedeemedPhones() above) — QrScansPage.tsx's
+// "Recent redemptions" list and its redemptions-over-time chart series
+// both need actual timestamps/amounts, not just a Set.
+export async function loadRedemptions(): Promise<Redemption[] | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    const { data, error } = await supabase
+      .from("wallet_transactions")
+      .select("phone, amount, reason, created_at")
+      .lt("amount", 0)
+      .order("created_at", { ascending: false })
+      .limit(500);
+    if (error) return null;
+    return (data ?? []).map((r) => ({
+      phone: typeof r.phone === "string" ? r.phone : "",
+      amount: Math.abs(Number(r.amount) || 0),
+      reason: typeof r.reason === "string" ? r.reason : "",
+      createdAt: typeof r.created_at === "string" ? r.created_at : new Date(0).toISOString(),
+    }));
+  } catch {
+    return null;
+  }
+}
+
 export interface QrAction {
   bannerId: string;
   action: string;
