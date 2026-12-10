@@ -86,7 +86,8 @@ export function BookingsPage() {
   const [startDialog, setStartDialog] = useState<Resource | null>(null);
   const [startPlayers, setStartPlayers] = useState(1);
   const [startAt, setStartAt] = useState("");
-  const [endDialog, setEndDialog] = useState<{ resource: Resource; session: Session; endedAt: string; subtotal: number } | null>(null);
+  const [endDialog, setEndDialog] = useState<{ resource: Resource; session: Session } | null>(null);
+  const [endAt, setEndAt] = useState("");
   const [discountType, setDiscountType] = useState<DiscountTypeId>("none");
   const [phone, setPhone] = useState("");
   const [wallet, setWallet] = useState<Wallet | null | "not_found">(null);
@@ -95,6 +96,14 @@ export function BookingsPage() {
   const [busy, setBusy] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
   const [recentSessions, setRecentSessions] = useState<Session[]>([]);
+
+  // Derived from endAt (editable, defaults to now) rather than a value
+  // frozen when the dialog opened — editing the end time recomputes the
+  // bill live, same idea as the start-time field.
+  const endedAtIso = endAt ? new Date(endAt).toISOString() : new Date().toISOString();
+  const endSubtotal = endDialog
+    ? computeSessionCost(endDialog.resource.type, endDialog.session.players, endDialog.session.startedAt, endedAtIso)
+    : 0;
 
   async function refresh() {
     const active = await loadActiveSessions();
@@ -129,9 +138,8 @@ export function BookingsPage() {
   function handleResourceClick(resource: Resource) {
     const active = sessionsByResource[resource.id];
     if (active) {
-      const endedAt = new Date().toISOString();
-      const subtotal = computeSessionCost(resource.type, active.players, active.startedAt, endedAt);
-      setEndDialog({ resource, session: active, endedAt, subtotal });
+      setEndDialog({ resource, session: active });
+      setEndAt(toDatetimeLocal(new Date()));
       setDiscountType("none");
       setPhone("");
       setWallet(null);
@@ -165,7 +173,7 @@ export function BookingsPage() {
     const found = await getWalletByPhone(phone);
     setWallet(found ?? "not_found");
     if (found && endDialog) {
-      const cap = Math.min(found.creditBalance, endDialog.subtotal);
+      const cap = Math.min(found.creditBalance, endSubtotal);
       setRedeemAmount(String(cap));
     }
     setBusy(false);
@@ -189,7 +197,7 @@ export function BookingsPage() {
         setStatus("Enter a redeem amount greater than 0.");
         return;
       }
-      if (amt > endDialog.subtotal) {
+      if (amt > endSubtotal) {
         setStatus("Discount can't be more than the bill.");
         return;
       }
@@ -212,11 +220,11 @@ export function BookingsPage() {
     setBusy(true);
     const ok = await endSession({
       sessionId: endDialog.session.id,
-      subtotal: endDialog.subtotal,
+      subtotal: endSubtotal,
       discountAmount,
       discountReason,
       phone: redeemedPhone,
-      endedAt: endDialog.endedAt,
+      endedAt: endedAtIso,
     });
     setBusy(false);
     if (!ok) {
@@ -339,13 +347,21 @@ export function BookingsPage() {
         <DialogContent>
           {endDialog && (
             <Stack spacing={2}>
+              <TextField
+                type="datetime-local"
+                size="small"
+                label="End time"
+                value={endAt}
+                onChange={(e) => setEndAt(e.target.value)}
+                slotProps={{ inputLabel: { shrink: true } }}
+              />
               <Box>
                 <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                  Duration: {formatElapsed(endDialog.session.startedAt, new Date(endDialog.endedAt))}
+                  Duration: {formatElapsed(endDialog.session.startedAt, new Date(endedAtIso))}
                   {endDialog.session.players ? ` · ${endDialog.session.players} player(s)` : ""}
                 </Typography>
                 <Typography variant="h5" sx={{ fontWeight: 800, mt: 0.5 }}>
-                  ₹{endDialog.subtotal}
+                  ₹{endSubtotal}
                 </Typography>
               </Box>
 
