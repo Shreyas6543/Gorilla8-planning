@@ -66,6 +66,22 @@ function maskPhone(phone: string): string {
   return `••••••${phone.slice(-4)}`;
 }
 
+// Splits one combined discount across several sessions' subtotals,
+// proportional to each session's share of the combined bill — so when a
+// customer moves from PS5 to pool mid-visit and checks out both together,
+// each session's own `amount`/`discount_amount` record still adds up
+// correctly instead of dumping the whole discount on just one of them.
+// Rounding remainder goes to the last entry so the total matches exactly.
+function allocateDiscount(subtotals: number[], totalDiscount: number): number[] {
+  if (totalDiscount <= 0 || subtotals.length === 0) return subtotals.map(() => 0);
+  const total = subtotals.reduce((a, b) => a + b, 0);
+  if (total <= 0) return subtotals.map(() => 0);
+  const allocated = subtotals.map((s) => Math.round((s / total) * totalDiscount));
+  const diff = totalDiscount - allocated.reduce((a, b) => a + b, 0);
+  allocated[allocated.length - 1] += diff;
+  return allocated;
+}
+
 function isToday(iso: string): boolean {
   const d = new Date(iso);
   const now = new Date();
@@ -86,7 +102,10 @@ export function BookingsPage() {
   const [startDialog, setStartDialog] = useState<Resource | null>(null);
   const [startPlayers, setStartPlayers] = useState(1);
   const [startAt, setStartAt] = useState("");
-  const [endDialog, setEndDialog] = useState<{ resource: Resource; session: Session } | null>(null);
+  // An array, not a single session — "combine with other active sessions"
+  // (e.g. someone moves from PS5 to pool mid-visit) adds more entries here,
+  // all billed and redeemed against together as one checkout.
+  const [endDialog, setEndDialog] = useState<{ resource: Resource; session: Session }[] | null>(null);
   const [endAt, setEndAt] = useState("");
   const [discountType, setDiscountType] = useState<DiscountTypeId>("none");
   const [phone, setPhone] = useState("");
@@ -101,9 +120,16 @@ export function BookingsPage() {
   // frozen when the dialog opened — editing the end time recomputes the
   // bill live, same idea as the start-time field.
   const endedAtIso = endAt ? new Date(endAt).toISOString() : new Date().toISOString();
-  const endSubtotal = endDialog
-    ? computeSessionCost(endDialog.resource.type, endDialog.session.players, endDialog.session.startedAt, endedAtIso)
-    : 0;
+  const endSubtotals = (endDialog ?? []).map((e) => computeSessionCost(e.resource.type, e.session.players, e.session.startedAt, endedAtIso));
+  const combinedSubtotal = endSubtotals.reduce((a, b) => a + b, 0);
+  // Other currently-occupied resources, not yet part of this checkout —
+  // offered as "also checkout" options inside the dialog.
+  const otherActiveEntries = endDialog
+    ? Object.entries(sessionsByResource)
+        .filter(([resourceId]) => !endDialog.some((e) => e.resource.id === resourceId))
+        .map(([, session]) => ({ resource: RESOURCES.find((r) => r.id === session.resourceId)!, session }))
+        .filter((e) => e.resource)
+    : [];
 
   async function refresh() {
     const active = await loadActiveSessions();
@@ -138,7 +164,7 @@ export function BookingsPage() {
   function handleResourceClick(resource: Resource) {
     const active = sessionsByResource[resource.id];
     if (active) {
-      setEndDialog({ resource, session: active });
+      setEndDialog([{ resource, session: active }]);
       setEndAt(toDatetimeLocal(new Date()));
       setDiscountType("none");
       setPhone("");
@@ -150,6 +176,17 @@ export function BookingsPage() {
     setStartPlayers(1);
     setStartAt(toDatetimeLocal(new Date()));
     setStartDialog(resource);
+  }
+
+  function handleAddToCheckout(entry: { resource: Resource; session: Session }) {
+    setEndDialog((prev) => (prev ? [...prev, entry] : [entry]));
+  }
+
+  function handleRemoveFromCheckout(resourceId: string) {
+    setEndDialog((prev) => {
+      if (!prev || prev.length <= 1) return prev; // always keep at least one
+      return prev.filter((e) => e.resource.id !== resourceId);
+    });
   }
 
   async function handleStart(resource: Resource, players: number | null) {
@@ -172,15 +209,15 @@ export function BookingsPage() {
     setBusy(true);
     const found = await getWalletByPhone(phone);
     setWallet(found ?? "not_found");
-    if (found && endDialog) {
-      const cap = Math.min(found.creditBalance, endSubtotal);
+    if (found) {
+      const cap = Math.min(found.creditBalance, combinedSubtotal);
       setRedeemAmount(String(cap));
     }
     setBusy(false);
   }
 
   async function handleConfirmEnd() {
-    if (!endDialog) return;
+    if (!endDialog || endDialog.length === 0) return;
     setStatus(null);
 
     let discountAmount = 0;
@@ -197,12 +234,13 @@ export function BookingsPage() {
         setStatus("Enter a redeem amount greater than 0.");
         return;
       }
-      if (amt > endSubtotal) {
+      if (amt > combinedSubtotal) {
         setStatus("Discount can't be more than the bill.");
         return;
       }
       setBusy(true);
-      const result = await redeemCredit(wallet.phone, amt, `Session discount — ${endDialog.resource.label}`);
+      const label = endDialog.map((e) => e.resource.label).join(" + ");
+      const result = await redeemCredit(wallet.phone, amt, `Session discount — ${label}`);
       if (!result.ok) {
         setBusy(false);
         setStatus(
@@ -218,22 +256,44 @@ export function BookingsPage() {
     }
 
     setBusy(true);
-    const ok = await endSession({
-      sessionId: endDialog.session.id,
-      subtotal: endSubtotal,
-      discountAmount,
-      discountReason,
-      phone: redeemedPhone,
-      endedAt: endedAtIso,
-    });
+    const discountShares = allocateDiscount(endSubtotals, discountAmount);
+    const results = await Promise.all(
+      endDialog.map((e, i) =>
+        endSession({
+          sessionId: e.session.id,
+          subtotal: endSubtotals[i],
+          discountAmount: discountShares[i],
+          discountReason,
+          phone: redeemedPhone,
+          endedAt: endedAtIso,
+        }),
+      ),
+    );
     setBusy(false);
-    if (!ok) {
-      setStatus("Session discount applied, but closing the session failed — try again (don't redeem twice).");
+
+    const failedCount = results.filter((ok) => !ok).length;
+    if (failedCount > 0) {
+      setStatus(
+        discountAmount > 0
+          ? `Discount applied, but ${failedCount} of ${results.length} session(s) failed to close — try again (don't redeem twice).`
+          : `${failedCount} of ${results.length} session(s) failed to close — try again.`,
+      );
+      // Only drop the ones that actually closed — leave failed ones in the
+      // active list so they're still reachable to retry.
+      setSessionsByResource((prev) => {
+        const next = { ...prev };
+        endDialog.forEach((e, i) => {
+          if (results[i]) delete next[e.resource.id];
+        });
+        return next;
+      });
+      void refreshHistory();
       return;
     }
+
     setSessionsByResource((prev) => {
       const next = { ...prev };
-      delete next[endDialog.resource.id];
+      endDialog.forEach((e) => delete next[e.resource.id]);
       return next;
     });
     setEndDialog(null);
@@ -341,9 +401,11 @@ export function BookingsPage() {
         </DialogActions>
       </Dialog>
 
-      {/* End session / checkout */}
+      {/* End session / checkout — can combine several active sessions into
+          one bill + one redemption, e.g. someone moves from PS5 to pool
+          mid-visit instead of being forced through two separate checkouts. */}
       <Dialog open={Boolean(endDialog)} onClose={() => setEndDialog(null)} fullWidth maxWidth="xs">
-        <DialogTitle>End {endDialog?.resource.label}</DialogTitle>
+        <DialogTitle>{endDialog ? `Checkout: ${endDialog.map((e) => e.resource.label).join(" + ")}` : ""}</DialogTitle>
         <DialogContent>
           {endDialog && (
             <Stack spacing={2}>
@@ -355,13 +417,54 @@ export function BookingsPage() {
                 onChange={(e) => setEndAt(e.target.value)}
                 slotProps={{ inputLabel: { shrink: true } }}
               />
+
+              <Stack spacing={1}>
+                {endDialog.map((e, i) => (
+                  <Stack key={e.resource.id} direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
+                    <Box>
+                      <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                        {e.resource.label}
+                        {e.session.players ? ` · ${e.session.players}p` : ""}
+                      </Typography>
+                      <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                        {formatElapsed(e.session.startedAt, new Date(endedAtIso))} · ₹{endSubtotals[i]}
+                      </Typography>
+                    </Box>
+                    {endDialog.length > 1 && (
+                      <Button size="small" onClick={() => handleRemoveFromCheckout(e.resource.id)} sx={{ color: "text.secondary", minWidth: 0 }}>
+                        Remove
+                      </Button>
+                    )}
+                  </Stack>
+                ))}
+              </Stack>
+
+              {otherActiveEntries.length > 0 && (
+                <Box>
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    Also checkout together:
+                  </Typography>
+                  <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1, mt: 0.5 }}>
+                    {otherActiveEntries.map((e) => (
+                      <Chip
+                        key={e.resource.id}
+                        label={e.resource.label}
+                        clickable
+                        size="small"
+                        variant="outlined"
+                        onClick={() => handleAddToCheckout(e)}
+                      />
+                    ))}
+                  </Stack>
+                </Box>
+              )}
+
               <Box>
                 <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                  Duration: {formatElapsed(endDialog.session.startedAt, new Date(endedAtIso))}
-                  {endDialog.session.players ? ` · ${endDialog.session.players} player(s)` : ""}
+                  Total
                 </Typography>
                 <Typography variant="h5" sx={{ fontWeight: 800, mt: 0.5 }}>
-                  ₹{endSubtotal}
+                  ₹{combinedSubtotal}
                 </Typography>
               </Box>
 
