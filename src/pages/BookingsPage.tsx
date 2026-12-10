@@ -72,12 +72,20 @@ function isToday(iso: string): boolean {
   return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
 }
 
+// For a <input type="datetime-local"> value — local time, no timezone
+// suffix, minute precision (YYYY-MM-DDTHH:mm).
+function toDatetimeLocal(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function BookingsPage() {
   const { isAdmin } = useAdmin();
   const [sessionsByResource, setSessionsByResource] = useState<Record<string, Session>>({});
   const [now, setNow] = useState(new Date());
   const [startDialog, setStartDialog] = useState<Resource | null>(null);
   const [startPlayers, setStartPlayers] = useState(1);
+  const [startAt, setStartAt] = useState("");
   const [endDialog, setEndDialog] = useState<{ resource: Resource; session: Session; endedAt: string; subtotal: number } | null>(null);
   const [discountType, setDiscountType] = useState<DiscountTypeId>("none");
   const [phone, setPhone] = useState("");
@@ -131,17 +139,17 @@ export function BookingsPage() {
       setStatus(null);
       return;
     }
-    if (resource.type === "ps5") {
-      setStartPlayers(1);
-      setStartDialog(resource);
-      return;
-    }
-    void handleStart(resource, null);
+    setStartPlayers(1);
+    setStartAt(toDatetimeLocal(new Date()));
+    setStartDialog(resource);
   }
 
   async function handleStart(resource: Resource, players: number | null) {
     setBusy(true);
-    const created = await startSession(resource.id, resource.type, players);
+    // startAt is a local datetime-local string (no timezone) — new Date()
+    // parses that as local time, same as the input itself displays.
+    const startedAtIso = startAt ? new Date(startAt).toISOString() : undefined;
+    const created = await startSession(resource.id, resource.type, players, startedAtIso);
     setBusy(false);
     setStartDialog(null);
     if (created) {
@@ -276,24 +284,40 @@ export function BookingsPage() {
         </Stack>
       </Container>
 
-      {/* Start session — PS5 only, asks player count first */}
+      {/* Start session — PS5 asks player count too; both ask a start time
+          (defaults to now, editable for a session that actually started
+          earlier and nobody hit "Start" yet). */}
       <Dialog open={Boolean(startDialog)} onClose={() => setStartDialog(null)} fullWidth maxWidth="xs">
         <DialogTitle>Start {startDialog?.label}</DialogTitle>
         <DialogContent>
-          <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>
-            How many players?
-          </Typography>
-          <Stack direction="row" spacing={1}>
-            {[1, 2, 3, 4].map((n) => (
-              <Chip
-                key={n}
-                label={n}
-                clickable
-                onClick={() => setStartPlayers(n)}
-                color={startPlayers === n ? "primary" : "default"}
-                sx={startPlayers === n ? { color: "#04140a" } : undefined}
-              />
-            ))}
+          <Stack spacing={2.5}>
+            {startDialog?.type === "ps5" && (
+              <Box>
+                <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
+                  How many players?
+                </Typography>
+                <Stack direction="row" spacing={1}>
+                  {[1, 2, 3, 4].map((n) => (
+                    <Chip
+                      key={n}
+                      label={n}
+                      clickable
+                      onClick={() => setStartPlayers(n)}
+                      color={startPlayers === n ? "primary" : "default"}
+                      sx={startPlayers === n ? { color: "#04140a" } : undefined}
+                    />
+                  ))}
+                </Stack>
+              </Box>
+            )}
+            <TextField
+              type="datetime-local"
+              size="small"
+              label="Start time"
+              value={startAt}
+              onChange={(e) => setStartAt(e.target.value)}
+              slotProps={{ inputLabel: { shrink: true } }}
+            />
           </Stack>
         </DialogContent>
         <DialogActions>
@@ -302,7 +326,7 @@ export function BookingsPage() {
             variant="contained"
             disabled={busy}
             sx={{ color: "#04140a" }}
-            onClick={() => startDialog && handleStart(startDialog, startPlayers)}
+            onClick={() => startDialog && handleStart(startDialog, startDialog.type === "ps5" ? startPlayers : null)}
           >
             Start Session
           </Button>

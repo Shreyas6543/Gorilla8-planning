@@ -81,12 +81,26 @@ export async function loadRecentSessions(limit = 50): Promise<Session[] | null> 
   }
 }
 
-export async function startSession(resourceId: string, resourceType: ResourceType, players: number | null): Promise<Session | null> {
+// `startedAt` lets the admin backdate/schedule a session (e.g. a table
+// actually started 20 minutes ago and nobody hit "Start" yet) instead of
+// always defaulting to the moment the button is clicked — omit it to fall
+// back to the table's `now()` default.
+export async function startSession(
+  resourceId: string,
+  resourceType: ResourceType,
+  players: number | null,
+  startedAt?: string,
+): Promise<Session | null> {
   if (!isSupabaseConfigured || !supabase) return null;
   try {
     const { data, error } = await supabase
       .from("sessions")
-      .insert({ resource_id: resourceId, resource_type: resourceType, players })
+      .insert({
+        resource_id: resourceId,
+        resource_type: resourceType,
+        players,
+        ...(startedAt ? { started_at: startedAt } : {}),
+      })
       .select("*")
       .single();
     if (error || !data) return null;
