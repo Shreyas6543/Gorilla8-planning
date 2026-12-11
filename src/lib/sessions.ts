@@ -38,6 +38,14 @@ export interface Session {
   discountReason: string | null;
   discountAmount: number;
   phone: string | null;
+  // `groupId` links sessions billed together across time — e.g. pool ends
+  // (clock paused, payment deferred) then the same customer starts PS5
+  // later, tagged to pool's own id as the group. `paidAt` is the real
+  // "settled" marker: `endedAt` set but `paidAt` null means the clock has
+  // stopped but payment hasn't happened yet (a "paused" session, still
+  // waiting to be combined with something else at checkout).
+  groupId: number | null;
+  paidAt: string | null;
 }
 
 function toSession(r: Record<string, unknown>): Session {
@@ -52,6 +60,8 @@ function toSession(r: Record<string, unknown>): Session {
     discountReason: typeof r.discount_reason === "string" ? r.discount_reason : null,
     discountAmount: Number(r.discount_amount) || 0,
     phone: typeof r.phone === "string" ? r.phone : null,
+    groupId: r.group_id == null ? null : Number(r.group_id),
+    paidAt: typeof r.paid_at === "string" ? r.paid_at : null,
   };
 }
 
@@ -81,15 +91,37 @@ export async function loadRecentSessions(limit = 50): Promise<Session[] | null> 
   }
 }
 
+// Every session that's part of a not-yet-paid group — a paused session
+// (ended_at set, paid_at null) waiting for a companion session to join it,
+// AND any already-active session someone tagged onto that same group (e.g.
+// PS5 started with "add to Pool Table 1's pending bill"). BookingsPage.tsx
+// groups these client-side by groupId to render the "Pending Payment"
+// list and to seed the combined-checkout dialog.
+export async function loadPendingGroupSessions(): Promise<Session[] | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    const { data, error } = await supabase.from("sessions").select("*").not("group_id", "is", null).is("paid_at", null);
+    if (error) return null;
+    return (data ?? []).map(toSession);
+  } catch {
+    return null;
+  }
+}
+
 // `startedAt` lets the admin backdate/schedule a session (e.g. a table
 // actually started 20 minutes ago and nobody hit "Start" yet) instead of
 // always defaulting to the moment the button is clicked — omit it to fall
-// back to the table's `now()` default.
+// back to the table's `now()` default. `groupId` ties this NEW session to
+// an existing pending (paused, unpaid) one — "player finishes pool, comes
+// back and says I'll do PS5" — so they get billed and redeemed together
+// once the whole group checks out, even though they didn't start at the
+// same time.
 export async function startSession(
   resourceId: string,
   resourceType: ResourceType,
   players: number | null,
   startedAt?: string,
+  groupId?: number | null,
 ): Promise<Session | null> {
   if (!isSupabaseConfigured || !supabase) return null;
   try {
@@ -100,6 +132,7 @@ export async function startSession(
         resource_type: resourceType,
         players,
         ...(startedAt ? { started_at: startedAt } : {}),
+        ...(groupId ? { group_id: groupId } : {}),
       })
       .select("*")
       .single();
@@ -166,11 +199,18 @@ export interface EndSessionInput {
   discountReason: string | null;
   phone: string | null;
   endedAt: string;
+  groupId?: number | null;
+  // false = "pause" — stop the clock and record the subtotal, but don't
+  // mark it paid yet (paid_at stays null). Used when a customer is moving
+  // to another resource and payment will happen once everything's done.
+  // Defaults to true (pay now, the original/normal behavior).
+  paid?: boolean;
 }
 
 export async function endSession(input: EndSessionInput): Promise<boolean> {
   if (!isSupabaseConfigured || !supabase) return false;
   const finalAmount = Math.max(0, input.subtotal - input.discountAmount);
+  const paid = input.paid !== false;
   try {
     const { error } = await supabase
       .from("sessions")
@@ -180,6 +220,8 @@ export async function endSession(input: EndSessionInput): Promise<boolean> {
         discount_amount: input.discountAmount,
         discount_reason: input.discountReason,
         phone: input.phone,
+        group_id: input.groupId ?? null,
+        paid_at: paid ? new Date().toISOString() : null,
       })
       .eq("id", input.sessionId);
     return !error;

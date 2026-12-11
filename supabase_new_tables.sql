@@ -155,3 +155,23 @@ create table sessions (
 );
 alter table sessions disable row level security;
 create index sessions_open_idx on sessions (resource_id) where ended_at is null;
+
+-- Added 2026-12-11 for "clubbed billing" — a customer finishes pool,
+-- decides to do PS5 next, and the two should bill/redeem together even
+-- though PS5 doesn't exist yet when pool ends. `group_id` links sessions
+-- billed together (the simplest id to reuse is the FIRST session's own
+-- `id` — no separate groups table needed). `paid_at` is the real "this
+-- session is settled" marker, separate from `ended_at` (clock stopped):
+-- a session can be ended-but-unpaid ("paused", waiting for a companion
+-- session to join the group) before the whole group finally checks out
+-- together. See src/lib/sessions.ts (endSession's `paid` flag,
+-- loadPendingGroupSessions) and BookingsPage.tsx.
+alter table sessions add column if not exists group_id bigint;
+alter table sessions add column if not exists paid_at timestamptz;
+create index if not exists sessions_group_id_idx on sessions (group_id) where paid_at is null;
+
+-- Backfill: every session that already has an end time was, under the old
+-- single-step endSession(), paid at that same moment — without this, every
+-- historical completed session would otherwise look like an unpaid,
+-- pending-group session (paid_at starts out null on the new column).
+update sessions set paid_at = ended_at where ended_at is not null and paid_at is null;

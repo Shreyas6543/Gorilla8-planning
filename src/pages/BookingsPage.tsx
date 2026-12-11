@@ -8,9 +8,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  MenuItem,
   Paper,
-  Select,
   Stack,
   TextField,
   ToggleButton,
@@ -27,6 +25,7 @@ import {
   RESOURCES,
   loadActiveSessions,
   loadRecentSessions,
+  loadPendingGroupSessions,
   startSession,
   endSession,
   computeSessionCost,
@@ -56,20 +55,24 @@ function formatPeriodLabel(range: ChartRange): string {
 // The "gateway" page Shreyas asked for: pool tables and PS5 stations as
 // selectable resources, start a session (PS5 asks player count first,
 // since that changes the rate), watch it run live, end it whenever and get
-// an exact to-the-minute bill with Happy Hour already factored in. Checkout
-// has one discount today — "Redeem Wallet Balance" — deliberately built as
-// a list (DISCOUNT_TYPES below) rather than a single hardcoded option,
-// since Shreyas expects "more and more things like this" over time.
+// an exact to-the-minute bill with Happy Hour already factored in.
 // Admin-only, same reasoning as WalletAdminPage.tsx: this ends in a real
 // money write (redeemCredit) and a session record, not just viewing.
+//
+// "Clubbed billing" (added 2026-12-11): a customer finishes pool, decides
+// to do PS5 next — pool's clock should stop right then (not kept running
+// for free, not force-paid alone either), and the two get paid together
+// once PS5 is also done. That's a *pause*, not an end: see lib/sessions.ts
+// (`paid: false` on endSession) and the "Pending Payment" section below.
+// Checkout also supports several SEPARATE wallet redemptions in one bill
+// (REDEMPTIONS below is a list, "+ Add redemption"), since a clubbed bill
+// might involve more than one customer's wallet.
 
-const DISCOUNT_TYPES = [
-  { id: "none", label: "No discount" },
-  { id: "wallet", label: "Redeem Wallet Balance" },
-  // Future discount types (e.g. a flat promo code, a staff comp) add a row
-  // here and a branch in the dialog below.
-] as const;
-type DiscountTypeId = (typeof DISCOUNT_TYPES)[number]["id"];
+interface RedemptionRow {
+  phone: string;
+  wallet: Wallet | "not_found" | null;
+  amount: string;
+}
 
 function formatElapsed(startedAt: string, now: Date): string {
   const ms = Math.max(0, now.getTime() - new Date(startedAt).getTime());
@@ -119,26 +122,35 @@ export function BookingsPage() {
   const [startDialog, setStartDialog] = useState<Resource | null>(null);
   const [startPlayers, setStartPlayers] = useState(1);
   const [startAt, setStartAt] = useState("");
+  const [joinGroupId, setJoinGroupId] = useState<number | null>(null);
   // An array, not a single session — "combine with other active sessions"
   // (e.g. someone moves from PS5 to pool mid-visit) adds more entries here,
-  // all billed and redeemed against together as one checkout.
+  // all billed and redeemed against together as one checkout. Entries can
+  // be a mix of still-active sessions and already-paused ones (a pending
+  // group's members) — see effectiveEndedAt().
   const [endDialog, setEndDialog] = useState<{ resource: Resource; session: Session }[] | null>(null);
   const [endAt, setEndAt] = useState("");
-  const [discountType, setDiscountType] = useState<DiscountTypeId>("none");
-  const [phone, setPhone] = useState("");
-  const [wallet, setWallet] = useState<Wallet | null | "not_found">(null);
-  const [redeemAmount, setRedeemAmount] = useState("");
+  const [redemptions, setRedemptions] = useState<RedemptionRow[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
   const [recentSessions, setRecentSessions] = useState<Session[]>([]);
+  const [pendingSessions, setPendingSessions] = useState<Session[]>([]);
 
   // Derived from endAt (editable, defaults to now) rather than a value
   // frozen when the dialog opened — editing the end time recomputes the
-  // bill live, same idea as the start-time field.
+  // bill live, same idea as the start-time field. Only applies to entries
+  // that are still actually running — a paused entry already has its own
+  // frozen endedAt, which editing the shared field must NOT disturb.
   const endedAtIso = endAt ? new Date(endAt).toISOString() : new Date().toISOString();
-  const endSubtotals = (endDialog ?? []).map((e) => computeSessionCost(e.resource.type, e.session.players, e.session.startedAt, endedAtIso));
+  function effectiveEndedAt(session: Session): string {
+    return session.endedAt ?? endedAtIso;
+  }
+  const endSubtotals = (endDialog ?? []).map((e) =>
+    computeSessionCost(e.resource.type, e.session.players, e.session.startedAt, effectiveEndedAt(e.session)),
+  );
   const combinedSubtotal = endSubtotals.reduce((a, b) => a + b, 0);
+  const totalRedeemed = redemptions.reduce((sum, r) => sum + (r.wallet && r.wallet !== "not_found" ? Number(r.amount) || 0 : 0), 0);
   // Other currently-occupied resources, not yet part of this checkout —
   // offered as "also checkout" options inside the dialog.
   const otherActiveEntries = endDialog
@@ -147,6 +159,26 @@ export function BookingsPage() {
         .map(([, session]) => ({ resource: RESOURCES.find((r) => r.id === session.resourceId)!, session }))
         .filter((e) => e.resource)
     : [];
+  // A checkout keeps whatever groupId its members already carry (joining a
+  // pending group), or — if it's a fresh ad-hoc combination of 2+ sessions
+  // with no group yet — mints one by reusing the first session's own id.
+  const checkoutGroupId = endDialog
+    ? (endDialog.find((e) => e.session.groupId)?.session.groupId ?? (endDialog.length > 1 ? endDialog[0].session.id : null))
+    : null;
+
+  // Every session that's part of a not-yet-paid group — paused members
+  // (from loadPendingGroupSessions) plus any still-ACTIVE session that was
+  // started with "bill together with..." — merged and grouped by groupId
+  // for the "Pending Payment" section and the Start dialog's join-chips.
+  const pendingGroups = new Map<number, { resource: Resource; session: Session }[]>();
+  for (const s of [...pendingSessions, ...Object.values(sessionsByResource).filter((s) => s.groupId)]) {
+    if (!s.groupId) continue;
+    const resource = RESOURCES.find((r) => r.id === s.resourceId);
+    if (!resource) continue;
+    const list = pendingGroups.get(s.groupId) ?? [];
+    if (!list.some((e) => e.session.id === s.id)) list.push({ resource, session: s });
+    pendingGroups.set(s.groupId, list);
+  }
 
   async function refresh() {
     const active = await loadActiveSessions();
@@ -165,10 +197,19 @@ export function BookingsPage() {
     if (recent) setRecentSessions(recent);
   }
 
+  async function refreshPending() {
+    const pending = await loadPendingGroupSessions();
+    if (pending) setPendingSessions(pending);
+  }
+
   useEffect(() => {
     void refresh();
     void refreshHistory();
-    const pollId = setInterval(() => void refresh(), 10000);
+    void refreshPending();
+    const pollId = setInterval(() => {
+      void refresh();
+      void refreshPending();
+    }, 10000);
     const historyPollId = setInterval(() => void refreshHistory(), 30000);
     const tickId = setInterval(() => setNow(new Date()), 1000);
     return () => {
@@ -178,20 +219,22 @@ export function BookingsPage() {
     };
   }, []);
 
+  function openCheckout(entries: { resource: Resource; session: Session }[]) {
+    setEndDialog(entries);
+    setEndAt(toDatetimeLocal(new Date()));
+    setRedemptions([]);
+    setStatus(null);
+  }
+
   function handleResourceClick(resource: Resource) {
     const active = sessionsByResource[resource.id];
     if (active) {
-      setEndDialog([{ resource, session: active }]);
-      setEndAt(toDatetimeLocal(new Date()));
-      setDiscountType("none");
-      setPhone("");
-      setWallet(null);
-      setRedeemAmount("");
-      setStatus(null);
+      openCheckout([{ resource, session: active }]);
       return;
     }
     setStartPlayers(1);
     setStartAt(toDatetimeLocal(new Date()));
+    setJoinGroupId(null);
     setStartDialog(resource);
   }
 
@@ -206,74 +249,67 @@ export function BookingsPage() {
     });
   }
 
+  function addRedemptionRow() {
+    setRedemptions((prev) => [...prev, { phone: "", wallet: null, amount: "" }]);
+  }
+
+  function updateRedemptionRow(index: number, patch: Partial<RedemptionRow>) {
+    setRedemptions((prev) => prev.map((r, i) => (i === index ? { ...r, ...patch } : r)));
+  }
+
+  function removeRedemptionRow(index: number) {
+    setRedemptions((prev) => prev.filter((_, i) => i !== index));
+  }
+
+  async function lookupRedemptionRow(index: number) {
+    const row = redemptions[index];
+    if (!row) return;
+    setBusy(true);
+    const found = await getWalletByPhone(row.phone);
+    setBusy(false);
+    if (!found) {
+      updateRedemptionRow(index, { wallet: "not_found", amount: "" });
+      return;
+    }
+    const othersRedeemed = redemptions.reduce(
+      (sum, r, i) => sum + (i !== index && r.wallet && r.wallet !== "not_found" ? Number(r.amount) || 0 : 0),
+      0,
+    );
+    const remaining = Math.max(0, combinedSubtotal - othersRedeemed);
+    const cap = Math.min(found.creditBalance, remaining);
+    updateRedemptionRow(index, { wallet: found, amount: String(cap) });
+  }
+
   async function handleStart(resource: Resource, players: number | null) {
     setBusy(true);
     // startAt is a local datetime-local string (no timezone) — new Date()
     // parses that as local time, same as the input itself displays.
     const startedAtIso = startAt ? new Date(startAt).toISOString() : undefined;
-    const created = await startSession(resource.id, resource.type, players, startedAtIso);
+    const created = await startSession(resource.id, resource.type, players, startedAtIso, joinGroupId ?? undefined);
     setBusy(false);
     setStartDialog(null);
+    setJoinGroupId(null);
     if (created) {
       setSessionsByResource((prev) => ({ ...prev, [resource.id]: created }));
       setPageError(null);
+      void refreshPending();
     } else {
       setPageError("Couldn't start the session — the `sessions` table may not be set up in Supabase yet (see CLAUDE.md).");
     }
   }
 
-  async function handleWalletLookup() {
-    setBusy(true);
-    const found = await getWalletByPhone(phone);
-    setWallet(found ?? "not_found");
-    if (found) {
-      const cap = Math.min(found.creditBalance, combinedSubtotal);
-      setRedeemAmount(String(cap));
-    }
-    setBusy(false);
-  }
-
-  async function handleConfirmEnd() {
+  // Closes out the dialog's sessions, optionally as "paid" (real checkout)
+  // or not (pause — stop the clock, defer payment, keep the group alive so
+  // a later session can join it). Shared by handleConfirmEnd and
+  // handlePause so the close-and-cleanup bookkeeping only lives once.
+  async function closeOutDialog(discountAmount: number, discountReason: string | null, redeemedPhone: string | null, paid: boolean) {
     if (!endDialog || endDialog.length === 0) return;
-    setStatus(null);
-
-    let discountAmount = 0;
-    let discountReason: string | null = null;
-    let redeemedPhone: string | null = null;
-
-    if (discountType === "wallet") {
-      const amt = Number(redeemAmount);
-      if (!wallet || wallet === "not_found") {
-        setStatus("Look up a wallet by phone first.");
-        return;
-      }
-      if (!(amt > 0)) {
-        setStatus("Enter a redeem amount greater than 0.");
-        return;
-      }
-      if (amt > combinedSubtotal) {
-        setStatus("Discount can't be more than the bill.");
-        return;
-      }
-      setBusy(true);
-      const label = endDialog.map((e) => e.resource.label).join(" + ");
-      const result = await redeemCredit(wallet.phone, amt, `Session discount — ${label}`);
-      if (!result.ok) {
-        setBusy(false);
-        setStatus(
-          result.reason === "insufficient"
-            ? "That's more than their remaining balance."
-            : "Couldn't redeem from the wallet — try again.",
-        );
-        return;
-      }
-      discountAmount = amt;
-      discountReason = "Wallet redemption";
-      redeemedPhone = normalizePhone(wallet.phone);
-    }
-
     setBusy(true);
     const discountShares = allocateDiscount(endSubtotals, discountAmount);
+    // Pausing with no group yet still needs one minted (so a session
+    // started later has something to join); paying just uses whatever
+    // group — if any — the members already carry.
+    const groupId = checkoutGroupId ?? (paid ? null : endDialog[0].session.id);
     const results = await Promise.all(
       endDialog.map((e, i) =>
         endSession({
@@ -282,7 +318,9 @@ export function BookingsPage() {
           discountAmount: discountShares[i],
           discountReason,
           phone: redeemedPhone,
-          endedAt: endedAtIso,
+          endedAt: effectiveEndedAt(e.session),
+          groupId,
+          paid,
         }),
       ),
     );
@@ -305,6 +343,7 @@ export function BookingsPage() {
         return next;
       });
       void refreshHistory();
+      void refreshPending();
       return;
     }
 
@@ -315,6 +354,57 @@ export function BookingsPage() {
     });
     setEndDialog(null);
     void refreshHistory();
+    void refreshPending();
+  }
+
+  // Stop the clock, defer payment entirely — no discount, nothing redeemed
+  // yet. "Confirm & Pay" below is the only place money actually moves.
+  async function handlePause() {
+    setStatus(null);
+    await closeOutDialog(0, null, null, false);
+  }
+
+  async function handleConfirmEnd() {
+    if (!endDialog || endDialog.length === 0) return;
+    setStatus(null);
+
+    const activeRows = redemptions
+      .map((r, i) => ({ ...r, amountNum: Number(r.amount) || 0, index: i }))
+      .filter((r) => r.wallet && r.wallet !== "not_found" && r.amountNum > 0);
+
+    if (totalRedeemed > combinedSubtotal) {
+      setStatus("Total redeemed can't be more than the bill.");
+      return;
+    }
+    for (const r of activeRows) {
+      const w = r.wallet as Wallet;
+      if (r.amountNum > w.creditBalance) {
+        setStatus(`${w.phone}: that's more than their remaining balance.`);
+        return;
+      }
+    }
+
+    setBusy(true);
+    const label = endDialog.map((e) => e.resource.label).join(" + ");
+    for (const r of activeRows) {
+      const w = r.wallet as Wallet;
+      const result = await redeemCredit(w.phone, r.amountNum, `Session discount — ${label}`);
+      if (!result.ok) {
+        setBusy(false);
+        setStatus(
+          `Couldn't redeem ₹${r.amountNum} from ${w.phone} — stopped there. Any redemptions above this row already went through and were NOT reversed.`,
+        );
+        return;
+      }
+    }
+    setBusy(false);
+
+    const discountAmount = activeRows.reduce((sum, r) => sum + r.amountNum, 0);
+    const discountReason =
+      activeRows.length > 0 ? `Wallet redemption — ${activeRows.map((r) => `${(r.wallet as Wallet).phone} ₹${r.amountNum}`).join(", ")}` : null;
+    const redeemedPhone = activeRows.length === 1 ? normalizePhone((activeRows[0].wallet as Wallet).phone) : null;
+
+    await closeOutDialog(discountAmount, discountReason, redeemedPhone, true);
   }
 
   if (!isAdmin) {
@@ -365,6 +455,37 @@ export function BookingsPage() {
             onClick={handleResourceClick}
           />
 
+          {pendingGroups.size > 0 && (
+            <Box>
+              <Typography variant="h6" sx={{ fontWeight: 800, mb: 1.5 }}>
+                Pending Payment
+              </Typography>
+              <Stack spacing={1.5}>
+                {[...pendingGroups.entries()].map(([groupId, members]) => {
+                  const subtotal = members.reduce(
+                    (sum, m) => sum + computeSessionCost(m.resource.type, m.session.players, m.session.startedAt, m.session.endedAt ?? now.toISOString()),
+                    0,
+                  );
+                  return (
+                    <Paper key={groupId} elevation={0} sx={{ p: 2, borderRadius: 3, border: "1px solid rgba(242,199,68,0.3)" }}>
+                      <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 1 }}>
+                        <Box>
+                          <Typography sx={{ fontWeight: 700 }}>{members.map((m) => m.resource.label).join(" + ")}</Typography>
+                          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                            {members.map((m) => (m.session.endedAt ? "Paused" : "Running")).join(" · ")} · ₹{subtotal}
+                          </Typography>
+                        </Box>
+                        <Button variant="contained" size="small" sx={{ color: "#04140a" }} onClick={() => openCheckout(members)}>
+                          Checkout
+                        </Button>
+                      </Stack>
+                    </Paper>
+                  );
+                })}
+              </Stack>
+            </Box>
+          )}
+
           <BookingHistory sessions={recentSessions} />
         </Stack>
       </Container>
@@ -403,6 +524,27 @@ export function BookingsPage() {
               onChange={(e) => setStartAt(e.target.value)}
               slotProps={{ inputLabel: { shrink: true } }}
             />
+            {pendingGroups.size > 0 && (
+              <Box>
+                <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
+                  Bill together with a pending group? (optional — e.g. same customer moving from pool to this)
+                </Typography>
+                <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
+                  {[...pendingGroups.entries()].map(([groupId, members]) => (
+                    <Chip
+                      key={groupId}
+                      label={members.map((m) => m.resource.label).join(" + ")}
+                      clickable
+                      size="small"
+                      variant={joinGroupId === groupId ? "filled" : "outlined"}
+                      color={joinGroupId === groupId ? "primary" : "default"}
+                      sx={joinGroupId === groupId ? { color: "#04140a" } : undefined}
+                      onClick={() => setJoinGroupId(joinGroupId === groupId ? null : groupId)}
+                    />
+                  ))}
+                </Stack>
+              </Box>
+            )}
           </Stack>
         </DialogContent>
         <DialogActions>
@@ -442,9 +584,14 @@ export function BookingsPage() {
                       <Typography variant="body2" sx={{ fontWeight: 700 }}>
                         {e.resource.label}
                         {e.session.players ? ` · ${e.session.players}p` : ""}
+                        {e.session.endedAt && (
+                          <Typography component="span" variant="caption" sx={{ color: "#F2C744", ml: 0.75 }}>
+                            (paused)
+                          </Typography>
+                        )}
                       </Typography>
                       <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                        {formatElapsed(e.session.startedAt, new Date(endedAtIso))} · ₹{endSubtotals[i]}
+                        {formatElapsed(e.session.startedAt, new Date(effectiveEndedAt(e.session)))} · ₹{endSubtotals[i]}
                       </Typography>
                     </Box>
                     {endDialog.length > 1 && (
@@ -485,52 +632,75 @@ export function BookingsPage() {
                 </Typography>
               </Box>
 
-              <Select size="small" value={discountType} onChange={(e) => setDiscountType(e.target.value as DiscountTypeId)}>
-                {DISCOUNT_TYPES.map((d) => (
-                  <MenuItem key={d.id} value={d.id}>
-                    {d.label}
-                  </MenuItem>
-                ))}
-              </Select>
-
-              {discountType === "wallet" && (
-                <Stack spacing={1.5}>
-                  <Stack direction="row" spacing={1}>
-                    <TextField
-                      fullWidth
-                      size="small"
-                      type="tel"
-                      placeholder="10-digit mobile number"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                    />
-                    <Button variant="outlined" onClick={handleWalletLookup} disabled={busy}>
-                      Look up
-                    </Button>
-                  </Stack>
-
-                  {wallet === "not_found" && (
-                    <Typography variant="body2" sx={{ color: "#FF6B6B" }}>
-                      No wallet found for that number.
-                    </Typography>
-                  )}
-
-                  {wallet && wallet !== "not_found" && (
-                    <>
-                      <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                        Balance: ₹{wallet.creditBalance}
-                      </Typography>
-                      <TextField
-                        size="small"
-                        type="number"
-                        label="Redeem amount"
-                        value={redeemAmount}
-                        onChange={(e) => setRedeemAmount(e.target.value)}
-                      />
-                    </>
-                  )}
+              <Box>
+                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", mb: 1 }}>
+                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                    Redemptions
+                  </Typography>
+                  <Button size="small" onClick={addRedemptionRow} sx={{ minWidth: 0 }}>
+                    + Add redemption
+                  </Button>
                 </Stack>
-              )}
+
+                {redemptions.length === 0 && (
+                  <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                    No discount yet — add a redemption if a customer wants to use wallet credit. A clubbed bill can
+                    have more than one, e.g. two friends each redeeming from their own wallet.
+                  </Typography>
+                )}
+
+                <Stack spacing={1.5}>
+                  {redemptions.map((row, i) => (
+                    <Paper key={i} elevation={0} sx={{ p: 1.5, borderRadius: 2, bgcolor: "rgba(255,255,255,0.03)" }}>
+                      <Stack spacing={1}>
+                        <Stack direction="row" spacing={1}>
+                          <TextField
+                            fullWidth
+                            size="small"
+                            type="tel"
+                            placeholder="10-digit mobile number"
+                            value={row.phone}
+                            onChange={(e) => updateRedemptionRow(i, { phone: e.target.value, wallet: null })}
+                          />
+                          <Button variant="outlined" size="small" onClick={() => lookupRedemptionRow(i)} disabled={busy}>
+                            Look up
+                          </Button>
+                          <Button size="small" onClick={() => removeRedemptionRow(i)} sx={{ color: "text.secondary", minWidth: 0 }}>
+                            ✕
+                          </Button>
+                        </Stack>
+
+                        {row.wallet === "not_found" && (
+                          <Typography variant="body2" sx={{ color: "#FF6B6B" }}>
+                            No wallet found for that number.
+                          </Typography>
+                        )}
+
+                        {row.wallet && row.wallet !== "not_found" && (
+                          <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
+                            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                              Balance: ₹{row.wallet.creditBalance}
+                            </Typography>
+                            <TextField
+                              size="small"
+                              type="number"
+                              label="Amount"
+                              value={row.amount}
+                              onChange={(e) => updateRedemptionRow(i, { amount: e.target.value })}
+                            />
+                          </Stack>
+                        )}
+                      </Stack>
+                    </Paper>
+                  ))}
+                </Stack>
+
+                {totalRedeemed > 0 && (
+                  <Typography variant="body2" sx={{ color: "#F2C744", mt: 1 }}>
+                    Total redeemed: ₹{totalRedeemed} of ₹{combinedSubtotal}
+                  </Typography>
+                )}
+              </Box>
 
               {status && (
                 <Typography variant="body2" sx={{ color: "text.secondary" }}>
@@ -542,8 +712,11 @@ export function BookingsPage() {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setEndDialog(null)}>Cancel</Button>
+          <Button variant="outlined" disabled={busy} onClick={handlePause}>
+            Pause (pay later)
+          </Button>
           <Button variant="contained" disabled={busy} sx={{ color: "#04140a" }} onClick={handleConfirmEnd}>
-            Confirm & End
+            Confirm & Pay
           </Button>
         </DialogActions>
       </Dialog>
@@ -621,7 +794,10 @@ function BookingHistory({ sessions }: { sessions: Session[] }) {
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
 
-  const completed = sessions.filter((s) => s.endedAt);
+  // paidAt, not just endedAt — a paused (clock stopped, payment deferred)
+  // session has endedAt set too, and shouldn't show as revenue until its
+  // group actually checks out and it's marked paid.
+  const completed = sessions.filter((s) => s.paidAt);
   const { from, to } = rangeBounds(range);
   const inRange = completed.filter((s) => {
     const d = new Date(s.startedAt);
