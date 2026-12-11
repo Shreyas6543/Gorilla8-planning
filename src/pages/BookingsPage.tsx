@@ -13,6 +13,8 @@ import {
   Select,
   Stack,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
 } from "@mui/material";
 import { BarChart } from "@mui/x-charts/BarChart";
@@ -20,7 +22,7 @@ import { PageHeader } from "../components/PageHeader";
 import { MetricCard } from "../components/MetricCard";
 import { useAdmin } from "../state/adminAuth";
 import { getWalletByPhone, redeemCredit, normalizePhone, type Wallet } from "../lib/qrFunnel";
-import { bucketTimestamps, bucketValues, rangeBounds, type ChartRange } from "../lib/qrScans";
+import { bucketValues, rangeBounds, type ChartRange } from "../lib/qrScans";
 import {
   RESOURCES,
   loadActiveSessions,
@@ -32,19 +34,24 @@ import {
   type Session,
 } from "../lib/sessions";
 
-// Quick presets for the history range picker — same idea (and literally
-// the same bucketing code) as QrScansPage.tsx's chart, per Shreyas wanting
-// "the same way how we have the scanning and redemption list" here too.
-const RANGE_PRESETS: { label: string; range: ChartRange }[] = [
-  { label: "6h", range: { kind: "hours", hours: 6 } },
-  { label: "24h", range: { kind: "hours", hours: 24 } },
-  { label: "1d", range: { kind: "days", days: 1 } },
-  { label: "2d", range: { kind: "days", days: 2 } },
-  { label: "3d", range: { kind: "days", days: 3 } },
-  { label: "7d", range: { kind: "days", days: 7 } },
-  { label: "14d", range: { kind: "days", days: 14 } },
-  { label: "30d", range: { kind: "days", days: 30 } },
+// Simplified down from the original 8-chip row (6h/24h/1d/2d/3d/7d/14d/30d)
+// after Shreyas found it hard to parse — "visualization wise it's okay but
+// understanding wise it's very tough." Three named, unambiguous options
+// plus Custom, rather than abbreviations that need mental math.
+const HISTORY_PRESETS: { label: string; range: ChartRange }[] = [
+  { label: "Today", range: { kind: "days", days: 1 } },
+  { label: "Last 7 Days", range: { kind: "days", days: 7 } },
+  { label: "Last 30 Days", range: { kind: "days", days: 30 } },
 ];
+
+// Makes the exact period a range covers visible on screen — e.g. "11 Dec
+// 2026" for Today, "5 Dec – 11 Dec 2026" for Last 7 Days — so the numbers
+// below never require the viewer to mentally reconstruct the window.
+function formatPeriodLabel(range: ChartRange): string {
+  const { from, to } = rangeBounds(range);
+  const fmt = (d: Date) => d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  return from.toDateString() === to.toDateString() ? fmt(from) : `${fmt(from)} – ${fmt(to)}`;
+}
 
 // The "gateway" page Shreyas asked for: pool tables and PS5 stations as
 // selectable resources, start a session (PS5 asks player count first,
@@ -627,10 +634,8 @@ function BookingHistory({ sessions }: { sessions: Session[] }) {
     inRange.map((s) => ({ timestamp: s.startedAt, value: s.amount ?? 0 })),
     range,
   );
-  const sessionsChartData = bucketTimestamps(
-    inRange.map((s) => s.startedAt),
-    range,
-  );
+
+  const selectedPresetLabel = !customMode ? HISTORY_PRESETS.find((p) => JSON.stringify(p.range) === JSON.stringify(range))?.label : undefined;
 
   return (
     <Box>
@@ -638,33 +643,39 @@ function BookingHistory({ sessions }: { sessions: Session[] }) {
         Booking History
       </Typography>
 
-      <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1, mb: 2 }}>
-        {RANGE_PRESETS.map((p) => (
-          <Chip
-            key={p.label}
-            label={p.label}
-            clickable
-            size="small"
-            onClick={() => {
-              setCustomMode(false);
-              setRange(p.range);
-            }}
-            color={!customMode && JSON.stringify(range) === JSON.stringify(p.range) ? "primary" : "default"}
-            sx={!customMode && JSON.stringify(range) === JSON.stringify(p.range) ? { color: "#04140a", fontWeight: 700 } : undefined}
-          />
+      <ToggleButtonGroup
+        exclusive
+        size="small"
+        value={customMode ? "custom" : selectedPresetLabel}
+        onChange={(_, value) => {
+          if (!value) return;
+          if (value === "custom") {
+            setCustomMode(true);
+            return;
+          }
+          const preset = HISTORY_PRESETS.find((p) => p.label === value);
+          if (preset) {
+            setCustomMode(false);
+            setRange(preset.range);
+          }
+        }}
+        sx={{
+          mb: 1.5,
+          flexWrap: "wrap",
+          "& .MuiToggleButton-root": { textTransform: "none", fontWeight: 600 },
+          "& .Mui-selected": { color: "#04140a !important", bgcolor: "#39FF88 !important" },
+        }}
+      >
+        {HISTORY_PRESETS.map((p) => (
+          <ToggleButton key={p.label} value={p.label}>
+            {p.label}
+          </ToggleButton>
         ))}
-        <Chip
-          label="Custom range"
-          clickable
-          size="small"
-          onClick={() => setCustomMode(true)}
-          color={customMode ? "primary" : "default"}
-          sx={customMode ? { color: "#04140a", fontWeight: 700 } : undefined}
-        />
-      </Stack>
+        <ToggleButton value="custom">Custom</ToggleButton>
+      </ToggleButtonGroup>
 
       {customMode && (
-        <Stack direction="row" spacing={1.5} sx={{ mb: 2 }}>
+        <Stack direction="row" spacing={1.5} sx={{ mb: 1.5 }}>
           <TextField
             type="date"
             size="small"
@@ -690,30 +701,36 @@ function BookingHistory({ sessions }: { sessions: Session[] }) {
         </Stack>
       )}
 
+      <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>
+        Showing: <strong style={{ color: "#F2C744" }}>{formatPeriodLabel(range)}</strong>
+      </Typography>
+
       <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(3, 1fr)" }, gap: 2, mb: 2.5 }}>
         <MetricCard label="Sessions" value={String(inRange.length)} />
-        <MetricCard label="Revenue" value={`₹${rangeRevenue}`} accent="#39FF88" />
+        <MetricCard label="Revenue" value={`₹${rangeRevenue}`} accent="#39FF88" size="lg" />
         <MetricCard label="Discounts given" value={`₹${rangeDiscounts}`} accent="#F2C744" />
       </Box>
 
-      <Box sx={{ width: "100%", height: 260, mb: 2.5 }}>
+      <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
+        Revenue by {range.kind === "hours" ? "hour" : "day"}
+      </Typography>
+      <Box sx={{ width: "100%", height: 220, mb: 2.5 }}>
         <BarChart
-          height={260}
-          series={[
-            { data: revenueChartData.map((d) => d.count), label: "Revenue (₹)", color: "#39FF88" },
-            { data: sessionsChartData.map((d) => d.count), label: "Sessions", color: "rgba(61,178,255,0.45)" },
-          ]}
+          height={220}
+          series={[{ data: revenueChartData.map((d) => d.count), label: "Revenue (₹)", color: "#39FF88" }]}
           xAxis={[{ data: revenueChartData.map((d) => d.label), scaleType: "band" }]}
           grid={{ horizontal: true }}
           sx={{
             "& .MuiChartsAxis-tickLabel": { fill: "#9AA4B2" },
             "& .MuiChartsAxis-label": { fill: "#9AA4B2" },
             "& .MuiChartsAxis-line, & .MuiChartsAxis-tick": { stroke: "rgba(255,255,255,0.15)" },
-            "& .MuiChartsLegend-series text": { fill: "#9AA4B2 !important" },
           }}
         />
       </Box>
 
+      <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
+        Sessions in this period
+      </Typography>
       {inRange.length === 0 ? (
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
           No completed sessions in this range.
