@@ -15,10 +15,12 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import { BarChart } from "@mui/x-charts/BarChart";
 import { PageHeader } from "../components/PageHeader";
 import { MetricCard } from "../components/MetricCard";
 import { useAdmin } from "../state/adminAuth";
 import { getWalletByPhone, redeemCredit, normalizePhone, type Wallet } from "../lib/qrFunnel";
+import { bucketTimestamps, bucketValues, rangeBounds, type ChartRange } from "../lib/qrScans";
 import {
   RESOURCES,
   loadActiveSessions,
@@ -29,6 +31,20 @@ import {
   type Resource,
   type Session,
 } from "../lib/sessions";
+
+// Quick presets for the history range picker — same idea (and literally
+// the same bucketing code) as QrScansPage.tsx's chart, per Shreyas wanting
+// "the same way how we have the scanning and redemption list" here too.
+const RANGE_PRESETS: { label: string; range: ChartRange }[] = [
+  { label: "6h", range: { kind: "hours", hours: 6 } },
+  { label: "24h", range: { kind: "hours", hours: 24 } },
+  { label: "1d", range: { kind: "days", days: 1 } },
+  { label: "2d", range: { kind: "days", days: 2 } },
+  { label: "3d", range: { kind: "days", days: 3 } },
+  { label: "7d", range: { kind: "days", days: 7 } },
+  { label: "14d", range: { kind: "days", days: 14 } },
+  { label: "30d", range: { kind: "days", days: 30 } },
+];
 
 // The "gateway" page Shreyas asked for: pool tables and PS5 stations as
 // selectable resources, start a session (PS5 asks player count first,
@@ -80,12 +96,6 @@ function allocateDiscount(subtotals: number[], totalDiscount: number): number[] 
   const diff = totalDiscount - allocated.reduce((a, b) => a + b, 0);
   allocated[allocated.length - 1] += diff;
   return allocated;
-}
-
-function isToday(iso: string): boolean {
-  const d = new Date(iso);
-  const now = new Date();
-  return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
 }
 
 // For a <input type="datetime-local"> value — local time, no timezone
@@ -599,10 +609,28 @@ function ResourceGroup({
 // sessions (`endedAt` set), newest first, plus a few today-scoped totals.
 // Active sessions aren't in this list — they're the resource grid above.
 function BookingHistory({ sessions }: { sessions: Session[] }) {
+  const [range, setRange] = useState<ChartRange>({ kind: "days", days: 1 });
+  const [customMode, setCustomMode] = useState(false);
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
+
   const completed = sessions.filter((s) => s.endedAt);
-  const todayCompleted = completed.filter((s) => isToday(s.startedAt));
-  const todayRevenue = todayCompleted.reduce((sum, s) => sum + (s.amount ?? 0), 0);
-  const todayDiscounts = todayCompleted.reduce((sum, s) => sum + s.discountAmount, 0);
+  const { from, to } = rangeBounds(range);
+  const inRange = completed.filter((s) => {
+    const d = new Date(s.startedAt);
+    return d >= from && d <= to;
+  });
+  const rangeRevenue = inRange.reduce((sum, s) => sum + (s.amount ?? 0), 0);
+  const rangeDiscounts = inRange.reduce((sum, s) => sum + s.discountAmount, 0);
+
+  const revenueChartData = bucketValues(
+    inRange.map((s) => ({ timestamp: s.startedAt, value: s.amount ?? 0 })),
+    range,
+  );
+  const sessionsChartData = bucketTimestamps(
+    inRange.map((s) => s.startedAt),
+    range,
+  );
 
   return (
     <Box>
@@ -610,19 +638,89 @@ function BookingHistory({ sessions }: { sessions: Session[] }) {
         Booking History
       </Typography>
 
+      <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1, mb: 2 }}>
+        {RANGE_PRESETS.map((p) => (
+          <Chip
+            key={p.label}
+            label={p.label}
+            clickable
+            size="small"
+            onClick={() => {
+              setCustomMode(false);
+              setRange(p.range);
+            }}
+            color={!customMode && JSON.stringify(range) === JSON.stringify(p.range) ? "primary" : "default"}
+            sx={!customMode && JSON.stringify(range) === JSON.stringify(p.range) ? { color: "#04140a", fontWeight: 700 } : undefined}
+          />
+        ))}
+        <Chip
+          label="Custom range"
+          clickable
+          size="small"
+          onClick={() => setCustomMode(true)}
+          color={customMode ? "primary" : "default"}
+          sx={customMode ? { color: "#04140a", fontWeight: 700 } : undefined}
+        />
+      </Stack>
+
+      {customMode && (
+        <Stack direction="row" spacing={1.5} sx={{ mb: 2 }}>
+          <TextField
+            type="date"
+            size="small"
+            label="From"
+            value={customFrom}
+            onChange={(e) => {
+              setCustomFrom(e.target.value);
+              if (e.target.value && customTo) setRange({ kind: "custom", from: e.target.value, to: customTo });
+            }}
+            slotProps={{ inputLabel: { shrink: true } }}
+          />
+          <TextField
+            type="date"
+            size="small"
+            label="To"
+            value={customTo}
+            onChange={(e) => {
+              setCustomTo(e.target.value);
+              if (customFrom && e.target.value) setRange({ kind: "custom", from: customFrom, to: e.target.value });
+            }}
+            slotProps={{ inputLabel: { shrink: true } }}
+          />
+        </Stack>
+      )}
+
       <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(3, 1fr)" }, gap: 2, mb: 2.5 }}>
-        <MetricCard label="Today's sessions" value={String(todayCompleted.length)} />
-        <MetricCard label="Today's revenue" value={`₹${todayRevenue}`} accent="#39FF88" />
-        <MetricCard label="Discounts given today" value={`₹${todayDiscounts}`} accent="#F2C744" />
+        <MetricCard label="Sessions" value={String(inRange.length)} />
+        <MetricCard label="Revenue" value={`₹${rangeRevenue}`} accent="#39FF88" />
+        <MetricCard label="Discounts given" value={`₹${rangeDiscounts}`} accent="#F2C744" />
       </Box>
 
-      {completed.length === 0 ? (
+      <Box sx={{ width: "100%", height: 260, mb: 2.5 }}>
+        <BarChart
+          height={260}
+          series={[
+            { data: revenueChartData.map((d) => d.count), label: "Revenue (₹)", color: "#39FF88" },
+            { data: sessionsChartData.map((d) => d.count), label: "Sessions", color: "rgba(61,178,255,0.45)" },
+          ]}
+          xAxis={[{ data: revenueChartData.map((d) => d.label), scaleType: "band" }]}
+          grid={{ horizontal: true }}
+          sx={{
+            "& .MuiChartsAxis-tickLabel": { fill: "#9AA4B2" },
+            "& .MuiChartsAxis-label": { fill: "#9AA4B2" },
+            "& .MuiChartsAxis-line, & .MuiChartsAxis-tick": { stroke: "rgba(255,255,255,0.15)" },
+            "& .MuiChartsLegend-series text": { fill: "#9AA4B2 !important" },
+          }}
+        />
+      </Box>
+
+      {inRange.length === 0 ? (
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          No completed sessions yet.
+          No completed sessions in this range.
         </Typography>
       ) : (
         <Stack spacing={1}>
-          {completed.map((s) => (
+          {inRange.map((s) => (
             <Paper key={s.id} elevation={0} sx={{ p: 1.5, borderRadius: 2.5 }}>
               <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "flex-start", gap: 2 }}>
                 <Box>

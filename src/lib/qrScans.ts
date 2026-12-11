@@ -157,37 +157,44 @@ function countByKey(timestamps: string[], keyFn: (d: Date) => string): Map<strin
   return counts;
 }
 
-// Generic bucketer over any list of ISO timestamps — scans, claims
-// (leads.createdAt), and redemptions (wallet_transactions.createdAt) all
-// use this, so the three series on QrScansPage.tsx's chart stay bucketed
-// identically and line up on the same x-axis. scansByRange() below is a
-// thin wrapper kept for the one spot that still deals in QrScan objects.
-export function bucketTimestamps(timestamps: string[], range: ChartRange): ChartBucket[] {
+// Same "hourly for a short span, daily for a longer one" decision, used by
+// every bucketing function below so they all agree on granularity for a
+// given range (custom spans <=2 days get hourly buckets).
+function keyFnFor(range: ChartRange): (d: Date) => string {
+  if (range.kind === "hours") return hourKey;
+  if (range.kind === "days") return dayKey;
+  const from = startOfDay(new Date(range.from));
+  const to = startOfDay(new Date(range.to));
+  const spanDays = Math.max(0, Math.round((to.getTime() - from.getTime()) / 86400000));
+  return spanDays <= 2 ? hourKey : dayKey;
+}
+
+// The ordered list of {key, label} slots a range produces — shared by
+// bucketTimestamps (counts) and bucketValues (sums) below, so adding a new
+// kind of chart over the same ranges never has to re-derive this.
+function generateBuckets(range: ChartRange): { key: string; label: string }[] {
   if (range.kind === "hours") {
-    const counts = countByKey(timestamps, hourKey);
-    const result: ChartBucket[] = [];
+    const result: { key: string; label: string }[] = [];
     const nowHour = startOfHour(new Date());
     for (let i = range.hours - 1; i >= 0; i--) {
       const d = new Date(nowHour);
       d.setHours(d.getHours() - i);
-      result.push({ label: hourLabel(d), count: counts.get(hourKey(d)) ?? 0 });
+      result.push({ key: hourKey(d), label: hourLabel(d) });
     }
     return result;
   }
 
   if (range.kind === "days") {
-    const counts = countByKey(timestamps, dayKey);
-    const result: ChartBucket[] = [];
+    const result: { key: string; label: string }[] = [];
     const today = startOfDay(new Date());
     for (let i = range.days - 1; i >= 0; i--) {
       const d = new Date(today);
       d.setDate(d.getDate() - i);
-      result.push({ label: dayLabel(d), count: counts.get(dayKey(d)) ?? 0 });
+      result.push({ key: dayKey(d), label: dayLabel(d) });
     }
     return result;
   }
 
-  // Custom from/to — hourly buckets for a short span, daily for a longer one.
   const from = startOfDay(new Date(range.from));
   const to = startOfDay(new Date(range.to));
   const spanDays = Math.max(0, Math.round((to.getTime() - from.getTime()) / 86400000));
@@ -195,20 +202,69 @@ export function bucketTimestamps(timestamps: string[], range: ChartRange): Chart
   if (spanDays <= 2) {
     const toHour = new Date(to);
     toHour.setHours(23, 0, 0, 0);
-    const counts = countByKey(timestamps, hourKey);
-    const result: ChartBucket[] = [];
+    const result: { key: string; label: string }[] = [];
     for (let d = new Date(from); d.getTime() <= toHour.getTime(); d.setHours(d.getHours() + 1)) {
-      result.push({ label: hourLabel(d), count: counts.get(hourKey(d)) ?? 0 });
+      result.push({ key: hourKey(d), label: hourLabel(d) });
     }
     return result;
   }
 
-  const counts = countByKey(timestamps, dayKey);
-  const result: ChartBucket[] = [];
+  const result: { key: string; label: string }[] = [];
   for (let d = new Date(from); d.getTime() <= to.getTime(); d.setDate(d.getDate() + 1)) {
-    result.push({ label: dayLabel(d), count: counts.get(dayKey(d)) ?? 0 });
+    result.push({ key: dayKey(d), label: dayLabel(d) });
   }
   return result;
+}
+
+// Generic bucketer over any list of ISO timestamps (counts occurrences) —
+// scans, claims (leads.createdAt), and redemptions
+// (wallet_transactions.createdAt) all use this, so series sharing one
+// chart stay bucketed identically and line up on the same x-axis.
+// scansByRange() below is a thin wrapper kept for the one spot that still
+// deals in QrScan objects.
+export function bucketTimestamps(timestamps: string[], range: ChartRange): ChartBucket[] {
+  const buckets = generateBuckets(range);
+  const counts = countByKey(timestamps, keyFnFor(range));
+  return buckets.map((b) => ({ label: b.label, count: counts.get(b.key) ?? 0 }));
+}
+
+export interface ValueEntry {
+  timestamp: string;
+  value: number;
+}
+
+// Same idea as bucketTimestamps, but SUMS a value per bucket instead of
+// counting rows — BookingsPage.tsx's revenue-over-time chart needs "how
+// much money," not "how many sessions."
+export function bucketValues(entries: ValueEntry[], range: ChartRange): ChartBucket[] {
+  const buckets = generateBuckets(range);
+  const keyFn = keyFnFor(range);
+  const sums = new Map<string, number>();
+  for (const e of entries) {
+    const key = keyFn(new Date(e.timestamp));
+    sums.set(key, (sums.get(key) ?? 0) + e.value);
+  }
+  return buckets.map((b) => ({ label: b.label, count: sums.get(b.key) ?? 0 }));
+}
+
+// The actual [from, to] instant bounds a range covers — for filtering a raw
+// list down to "just this range" (e.g. BookingsPage.tsx's metric cards),
+// as opposed to bucketing it for a chart.
+export function rangeBounds(range: ChartRange): { from: Date; to: Date } {
+  if (range.kind === "hours") {
+    const from = startOfHour(new Date());
+    from.setHours(from.getHours() - (range.hours - 1));
+    return { from, to: new Date() };
+  }
+  if (range.kind === "days") {
+    const from = startOfDay(new Date());
+    from.setDate(from.getDate() - (range.days - 1));
+    return { from, to: new Date() };
+  }
+  const from = startOfDay(new Date(range.from));
+  const to = startOfDay(new Date(range.to));
+  to.setHours(23, 59, 59, 999);
+  return { from, to };
 }
 
 export function scansByRange(scans: QrScan[], range: ChartRange): ChartBucket[] {
