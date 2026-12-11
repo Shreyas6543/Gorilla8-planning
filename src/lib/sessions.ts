@@ -182,11 +182,29 @@ function splitMinutesByHappyHour(start: Date, end: Date): { happyMinutes: number
 // Billed to the minute, not rounded to the hour — "if it's like one hour 20
 // minutes or like 22 minutes automatically it has to calculate" per
 // Shreyas. Returns a subtotal in rupees, BEFORE any discount.
-export function computeSessionCost(resourceType: ResourceType, players: number | null, startedAt: string, endedAt: string): number {
+// `forceHappyHour` — added 2026-12-11 per Shreyas: a manual override at
+// checkout ("a check option... only for the wanted customers... the bill
+// will be for happy hour") that bills the WHOLE duration at the Happy Hour
+// rate regardless of actual time-of-day, instead of the automatic
+// window-based split below. Admin discretion for a specific customer, not
+// a replacement for the automatic calculation — which stays the default.
+export function computeSessionCost(
+  resourceType: ResourceType,
+  players: number | null,
+  startedAt: string,
+  endedAt: string,
+  forceHappyHour = false,
+): number {
   const start = new Date(startedAt);
   const end = new Date(endedAt);
   const rate = baseRatePerHour(resourceType, players);
   const happyRate = discounted(rate, HAPPY_HOUR_DISCOUNT_PCT);
+
+  if (forceHappyHour) {
+    const totalMinutes = Math.max(0, (end.getTime() - start.getTime()) / 60000);
+    return Math.max(0, Math.round((totalMinutes / 60) * happyRate));
+  }
+
   const { happyMinutes, regularMinutes } = splitMinutesByHappyHour(start, end);
   const subtotal = (regularMinutes / 60) * rate + (happyMinutes / 60) * happyRate;
   return Math.max(0, Math.round(subtotal));

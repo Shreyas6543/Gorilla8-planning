@@ -5,9 +5,11 @@ import {
   Chip,
   Container,
   Dialog,
+  Checkbox,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   Paper,
   Stack,
   TextField,
@@ -130,6 +132,11 @@ export function BookingsPage() {
   // group's members) — see effectiveEndedAt().
   const [endDialog, setEndDialog] = useState<{ resource: Resource; session: Session }[] | null>(null);
   const [endAt, setEndAt] = useState("");
+  // Manual "bill the whole thing at Happy Hour rate" override, per
+  // resource — only offered for entries actually being ended/paused RIGHT
+  // NOW (an already-paused entry's bill was locked in when it was paused;
+  // see endSubtotals below).
+  const [forceHappyHourIds, setForceHappyHourIds] = useState<Set<string>>(new Set());
   const [redemptions, setRedemptions] = useState<RedemptionRow[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -146,8 +153,14 @@ export function BookingsPage() {
   function effectiveEndedAt(session: Session): string {
     return session.endedAt ?? endedAtIso;
   }
+  // Already-paused entries keep their frozen, previously-computed amount —
+  // their bill was decided (including any Happy Hour override) when they
+  // were paused. Only still-active entries recompute live, respecting
+  // whatever's checked in forceHappyHourIds right now.
   const endSubtotals = (endDialog ?? []).map((e) =>
-    computeSessionCost(e.resource.type, e.session.players, e.session.startedAt, effectiveEndedAt(e.session)),
+    e.session.endedAt !== null
+      ? (e.session.amount ?? 0)
+      : computeSessionCost(e.resource.type, e.session.players, e.session.startedAt, effectiveEndedAt(e.session), forceHappyHourIds.has(e.resource.id)),
   );
   const combinedSubtotal = endSubtotals.reduce((a, b) => a + b, 0);
   const totalRedeemed = redemptions.reduce((sum, r) => sum + (r.wallet && r.wallet !== "not_found" ? Number(r.amount) || 0 : 0), 0);
@@ -222,8 +235,18 @@ export function BookingsPage() {
   function openCheckout(entries: { resource: Resource; session: Session }[]) {
     setEndDialog(entries);
     setEndAt(toDatetimeLocal(new Date()));
+    setForceHappyHourIds(new Set());
     setRedemptions([]);
     setStatus(null);
+  }
+
+  function toggleForceHappyHour(resourceId: string) {
+    setForceHappyHourIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(resourceId)) next.delete(resourceId);
+      else next.add(resourceId);
+      return next;
+    });
   }
 
   function handleResourceClick(resource: Resource) {
@@ -462,8 +485,15 @@ export function BookingsPage() {
               </Typography>
               <Stack spacing={1.5}>
                 {[...pendingGroups.entries()].map(([groupId, members]) => {
+                  // Paused members use their already-locked-in amount (set
+                  // when paused, including any Happy Hour override chosen
+                  // then) — only a still-active member recomputes live.
                   const subtotal = members.reduce(
-                    (sum, m) => sum + computeSessionCost(m.resource.type, m.session.players, m.session.startedAt, m.session.endedAt ?? now.toISOString()),
+                    (sum, m) =>
+                      sum +
+                      (m.session.endedAt !== null
+                        ? (m.session.amount ?? 0)
+                        : computeSessionCost(m.resource.type, m.session.players, m.session.startedAt, now.toISOString())),
                     0,
                   );
                   return (
@@ -579,27 +609,44 @@ export function BookingsPage() {
 
               <Stack spacing={1}>
                 {endDialog.map((e, i) => (
-                  <Stack key={e.resource.id} direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
-                    <Box>
-                      <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                        {e.resource.label}
-                        {e.session.players ? ` · ${e.session.players}p` : ""}
-                        {e.session.endedAt && (
-                          <Typography component="span" variant="caption" sx={{ color: "#F2C744", ml: 0.75 }}>
-                            (paused)
-                          </Typography>
-                        )}
-                      </Typography>
-                      <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                        {formatElapsed(e.session.startedAt, new Date(effectiveEndedAt(e.session)))} · ₹{endSubtotals[i]}
-                      </Typography>
-                    </Box>
-                    {endDialog.length > 1 && (
-                      <Button size="small" onClick={() => handleRemoveFromCheckout(e.resource.id)} sx={{ color: "text.secondary", minWidth: 0 }}>
-                        Remove
-                      </Button>
+                  <Box key={e.resource.id}>
+                    <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
+                      <Box>
+                        <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                          {e.resource.label}
+                          {e.session.players ? ` · ${e.session.players}p` : ""}
+                          {e.session.endedAt && (
+                            <Typography component="span" variant="caption" sx={{ color: "#F2C744", ml: 0.75 }}>
+                              (paused)
+                            </Typography>
+                          )}
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                          {formatElapsed(e.session.startedAt, new Date(effectiveEndedAt(e.session)))} · ₹{endSubtotals[i]}
+                        </Typography>
+                      </Box>
+                      {endDialog.length > 1 && (
+                        <Button size="small" onClick={() => handleRemoveFromCheckout(e.resource.id)} sx={{ color: "text.secondary", minWidth: 0 }}>
+                          Remove
+                        </Button>
+                      )}
+                    </Stack>
+                    {/* Only offered while this entry is still being ended right
+                        now — an already-paused one locked its bill in earlier. */}
+                    {!e.session.endedAt && (
+                      <FormControlLabel
+                        sx={{ ml: 0 }}
+                        control={
+                          <Checkbox
+                            size="small"
+                            checked={forceHappyHourIds.has(e.resource.id)}
+                            onChange={() => toggleForceHappyHour(e.resource.id)}
+                          />
+                        }
+                        label={<Typography variant="caption">Bill at Happy Hour rate (whole session)</Typography>}
+                      />
                     )}
-                  </Stack>
+                  </Box>
                 ))}
               </Stack>
 
