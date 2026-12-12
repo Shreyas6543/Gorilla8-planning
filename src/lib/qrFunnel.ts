@@ -163,6 +163,28 @@ export async function loadRedeemedPhones(): Promise<Set<string> | null> {
   }
 }
 
+// Phone -> the ORIGINAL welcome-credit amount they were granted at claim
+// time (the one-off "Welcome credit" row claimWelcomeCredit() writes) —
+// NOT leads.credit_balance, which is a running total that moves with
+// redemptions/top-ups. This is how QrScansPage.tsx tells "claimed when it
+// was ₹100" apart from "claimed when it was ₹50" apart from whatever
+// amount a future offer tier grants, without hardcoding either number —
+// the set of tiers is just whatever distinct amounts show up here.
+export async function loadWelcomeCreditAmounts(): Promise<Record<string, number> | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    const { data, error } = await supabase.from("wallet_transactions").select("phone, amount").eq("reason", "Welcome credit");
+    if (error) return null;
+    const result: Record<string, number> = {};
+    for (const r of data ?? []) {
+      if (typeof r.phone === "string") result[r.phone] = Number(r.amount) || 0;
+    }
+    return result;
+  } catch {
+    return null;
+  }
+}
+
 export interface Redemption {
   phone: string;
   amount: number; // positive magnitude, even though the underlying row is negative

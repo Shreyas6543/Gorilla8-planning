@@ -4,7 +4,9 @@ import {
   Box,
   Chip,
   Container,
+  MenuItem,
   Paper,
+  Select,
   Stack,
   Table,
   TableBody,
@@ -19,7 +21,16 @@ import { PageHeader } from "../components/PageHeader";
 import { MetricCard } from "../components/MetricCard";
 import { useAdmin } from "../state/adminAuth";
 import { loadQrScans, countsByBanner, deviceLabel, locationLabel, bucketTimestamps, type QrScan, type ChartRange } from "../lib/qrScans";
-import { loadQrActions, loadLeads, loadRedeemedPhones, loadRedemptions, type QrAction, type Lead, type Redemption } from "../lib/qrFunnel";
+import {
+  loadQrActions,
+  loadLeads,
+  loadRedeemedPhones,
+  loadRedemptions,
+  loadWelcomeCreditAmounts,
+  type QrAction,
+  type Lead,
+  type Redemption,
+} from "../lib/qrFunnel";
 
 // The two banners currently live — add to this list as new banners go up.
 // Must match the slugs printed on each banner's actual QR code (encoded as
@@ -72,6 +83,8 @@ export function QrScansPage() {
   const [leads, setLeads] = useState<Lead[] | null | "loading">("loading");
   const [redeemedPhones, setRedeemedPhones] = useState<Set<string> | null>(null);
   const [redemptions, setRedemptions] = useState<Redemption[] | null>(null);
+  const [welcomeAmounts, setWelcomeAmounts] = useState<Record<string, number> | null>(null);
+  const [offerFilter, setOfferFilter] = useState<number | "all">("all");
   const [range, setRange] = useState<ChartRange>({ kind: "days", days: 14 });
   const [customMode, setCustomMode] = useState(false);
   const [customFrom, setCustomFrom] = useState("");
@@ -83,6 +96,7 @@ export function QrScansPage() {
     loadLeads().then(setLeads);
     loadRedeemedPhones().then(setRedeemedPhones);
     loadRedemptions().then(setRedemptions);
+    loadWelcomeCreditAmounts().then(setWelcomeAmounts);
   }, []);
 
   if (scans === "loading") {
@@ -128,20 +142,40 @@ export function QrScansPage() {
   const extraBanners = banners.filter((b) => !knownIds.has(b.bannerId));
   const todayKey = new Date().toISOString().slice(0, 10);
   const todayCount = scans.filter((s) => s.scannedAt.slice(0, 10) === todayKey).length;
+
+  // Offer tiers — "the users who already claimed ₹100 can't claim ₹50...
+  // for the admin side I want to see these in a different section" — the
+  // original claimed amount per phone (not leads.creditBalance, which
+  // moves with redemptions) tells ₹100-era claims apart from ₹50-era ones.
+  // The dropdown's options are just whatever distinct amounts actually show
+  // up in the data, so a future ₹150 offer appears on its own with no code
+  // change here.
+  const offerTiers = welcomeAmounts ? [...new Set(Object.values(welcomeAmounts))].sort((a, b) => b - a) : [];
+  function tierOf(phone: string): number | null {
+    return welcomeAmounts?.[phone] ?? null;
+  }
+  const filteredLeads = Array.isArray(leads) ? (offerFilter === "all" ? leads : leads.filter((l) => tierOf(l.phone) === offerFilter)) : leads;
+  const filteredRedemptions = redemptions
+    ? offerFilter === "all"
+      ? redemptions
+      : redemptions.filter((r) => tierOf(r.phone) === offerFilter)
+    : redemptions;
+
   // Claims and redemptions lead this chart — scans are real signal but
   // claims/redemptions are the actual business outcome, per Shreyas: "my
   // main data is with the claims... redeemed data is the much important
   // part." All three bucket identically (same bucketTimestamps call) so
   // they line up on one x-axis.
-  const claimsChartData = bucketTimestamps(Array.isArray(leads) ? leads.map((l) => l.createdAt) : [], range);
-  const redemptionsChartData = bucketTimestamps(redemptions ? redemptions.map((r) => r.createdAt) : [], range);
+  const claimsChartData = bucketTimestamps(Array.isArray(filteredLeads) ? filteredLeads.map((l) => l.createdAt) : [], range);
+  const redemptionsChartData = bucketTimestamps(filteredRedemptions ? filteredRedemptions.map((r) => r.createdAt) : [], range);
   const scansChartData = bucketTimestamps(scans.map((s) => s.scannedAt), range);
   const recentScans = scans.slice(0, 25);
-  const recentRedemptions = redemptions ? redemptions.slice(0, 25) : [];
+  const recentRedemptions = filteredRedemptions ? filteredRedemptions.slice(0, 25) : [];
   const directionsClicks = Array.isArray(actions) ? actions.filter((a) => a.action === "directions").length : 0;
-  const leadCount = Array.isArray(leads) ? leads.length : 0;
-  const outstandingCredit = Array.isArray(leads) ? leads.reduce((sum, l) => sum + l.creditBalance, 0) : 0;
-  const redeemedCount = Array.isArray(leads) && redeemedPhones ? leads.filter((l) => redeemedPhones.has(l.phone)).length : 0;
+  const leadCount = Array.isArray(filteredLeads) ? filteredLeads.length : 0;
+  const outstandingCredit = Array.isArray(filteredLeads) ? filteredLeads.reduce((sum, l) => sum + l.creditBalance, 0) : 0;
+  const redeemedCount =
+    Array.isArray(filteredLeads) && redeemedPhones ? filteredLeads.filter((l) => redeemedPhones.has(l.phone)).length : 0;
   const funnelTablesMissing = actions === null || leads === null;
 
   return (
@@ -296,6 +330,27 @@ export function QrScansPage() {
         </Box>
       </Paper>
 
+      {offerTiers.length > 1 && (
+        <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+            Offer:
+          </Typography>
+          <Select
+            size="small"
+            value={offerFilter}
+            onChange={(e) => setOfferFilter(e.target.value === "all" ? "all" : Number(e.target.value))}
+            sx={{ minWidth: 160 }}
+          >
+            <MenuItem value="all">All offers</MenuItem>
+            {offerTiers.map((tier) => (
+              <MenuItem key={tier} value={tier}>
+                ₹{tier} offer
+              </MenuItem>
+            ))}
+          </Select>
+        </Stack>
+      )}
+
       <Paper elevation={0} sx={{ p: { xs: 2, md: 3 }, borderRadius: 4, border: "1px solid rgba(242,199,68,0.25)" }}>
         <Typography variant="h6" sx={{ fontWeight: 800, mb: 1.5 }}>
           Recent claims ({leadCount})
@@ -305,9 +360,9 @@ export function QrScansPage() {
             Phone numbers are only shown in admin mode (tap the logo 5 times) — these counts are visible to
             everyone, the actual contact list isn't. To redeem or add credit, use the Wallet Admin page.
           </Typography>
-        ) : !Array.isArray(leads) || leads.length === 0 ? (
+        ) : !Array.isArray(filteredLeads) || filteredLeads.length === 0 ? (
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            No one has claimed a welcome credit yet.
+            {offerFilter === "all" ? "No one has claimed a welcome credit yet." : "No claims for this offer."}
           </Typography>
         ) : (
           <Box sx={{ overflowX: "auto" }}>
@@ -328,7 +383,7 @@ export function QrScansPage() {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {leads.slice(0, 25).map((lead) => (
+                {filteredLeads.slice(0, 25).map((lead) => (
                   <TableRow
                     key={lead.id}
                     sx={{
@@ -365,9 +420,9 @@ export function QrScansPage() {
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Phone numbers are only shown in admin mode (tap the logo 5 times).
           </Typography>
-        ) : !redemptions || redemptions.length === 0 ? (
+        ) : !filteredRedemptions || filteredRedemptions.length === 0 ? (
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            No redemptions yet.
+            {offerFilter === "all" ? "No redemptions yet." : "No redemptions for this offer."}
           </Typography>
         ) : (
           <Box sx={{ overflowX: "auto" }}>
