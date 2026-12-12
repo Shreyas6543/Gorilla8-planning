@@ -174,8 +174,8 @@ export function QrScansPage() {
         </Typography>
         <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>
           Generate a QR code for each link below (any free QR generator) and print it on that banner. Scanning it
-          logs the visit here, then redirects to the "Coming Soon" landing page (Get Directions / Claim ₹100
-          credit) — no app, no permission prompt, no added step for the person scanning.
+          logs the visit here, then redirects to the rewards landing page (Get Directions / Claim ₹50 credit) — no
+          app, no permission prompt, no added step for the person scanning.
         </Typography>
         <Stack spacing={1.5}>
           {KNOWN_BANNERS.map((b) => {
