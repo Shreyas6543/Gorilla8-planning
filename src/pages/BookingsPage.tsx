@@ -144,6 +144,10 @@ export function BookingsPage() {
   // still being ended right now (same scoping as the Happy Hour override);
   // a paused entry's start time is already locked into its stored bill.
   const [startEdits, setStartEdits] = useState<Record<string, string>>({});
+  // Which entries currently have the start-time field open — "it should
+  // not be easily editable... there should be an edit button there" per
+  // Shreyas. Read-only text + an Edit button by default.
+  const [editingStartIds, setEditingStartIds] = useState<Set<string>>(new Set());
   const [redemptions, setRedemptions] = useState<RedemptionRow[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -256,8 +260,18 @@ export function BookingsPage() {
     setEndAt(toDatetimeLocal(new Date()));
     setForceHappyHourIds(new Set());
     setStartEdits({});
+    setEditingStartIds(new Set());
     setRedemptions([]);
     setStatus(null);
+  }
+
+  function toggleEditingStart(resourceId: string) {
+    setEditingStartIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(resourceId)) next.delete(resourceId);
+      else next.add(resourceId);
+      return next;
+    });
   }
 
   function toggleForceHappyHour(resourceId: string) {
@@ -667,8 +681,8 @@ export function BookingsPage() {
               <Stack spacing={1}>
                 {endDialog.map((e, i) => (
                   <Box key={e.resource.id}>
-                    <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
-                      <Box>
+                    <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "flex-start" }}>
+                      <Box sx={{ flex: 1 }}>
                         <Typography variant="body2" sx={{ fontWeight: 700 }}>
                           {e.resource.label}
                           {e.session.players ? ` · ${e.session.players}p` : ""}
@@ -678,14 +692,52 @@ export function BookingsPage() {
                             </Typography>
                           )}
                         </Typography>
-                        <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                          Started {new Date(effectiveStartedAt(e.resource.id, e.session)).toLocaleString("en-IN", {
-                            day: "numeric",
-                            month: "short",
-                            hour: "numeric",
-                            minute: "2-digit",
-                          })}{" "}
-                          · {formatElapsed(effectiveStartedAt(e.resource.id, e.session), new Date(effectiveEndedAt(e.session)))} · ₹
+
+                        {/* Start time: read-only by default, only opens into an
+                            editable field via the Edit button — not directly
+                            editable, so it can't be bumped by an accidental
+                            click. Only offered for an entry still being ended
+                            right now; an already-paused one's start time (and
+                            bill) was locked in when it was paused. */}
+                        {editingStartIds.has(e.resource.id) ? (
+                          <Stack direction="row" spacing={1} sx={{ alignItems: "center", mt: 0.5, mb: 0.25 }}>
+                            <TextField
+                              type="datetime-local"
+                              size="small"
+                              label="Start time"
+                              value={startEdits[e.resource.id] ?? toDatetimeLocal(new Date(e.session.startedAt))}
+                              onChange={(ev) => setStartEdits((prev) => ({ ...prev, [e.resource.id]: ev.target.value }))}
+                              slotProps={{ inputLabel: { shrink: true } }}
+                            />
+                            <Button size="small" onClick={() => toggleEditingStart(e.resource.id)} sx={{ minWidth: 0 }}>
+                              Done
+                            </Button>
+                          </Stack>
+                        ) : (
+                          <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
+                            <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                              Started{" "}
+                              {new Date(effectiveStartedAt(e.resource.id, e.session)).toLocaleString("en-IN", {
+                                day: "numeric",
+                                month: "short",
+                                hour: "numeric",
+                                minute: "2-digit",
+                              })}
+                            </Typography>
+                            {!e.session.endedAt && (
+                              <Button
+                                size="small"
+                                onClick={() => toggleEditingStart(e.resource.id)}
+                                sx={{ color: "#3DB2FF", minWidth: 0, p: 0, fontSize: "0.72rem" }}
+                              >
+                                Edit
+                              </Button>
+                            )}
+                          </Stack>
+                        )}
+
+                        <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+                          {formatElapsed(effectiveStartedAt(e.resource.id, e.session), new Date(effectiveEndedAt(e.session)))} · ₹
                           {endSubtotals[i]}
                         </Typography>
                       </Box>
@@ -700,31 +752,18 @@ export function BookingsPage() {
                         </Button>
                       </Stack>
                     </Stack>
-                    {/* Only offered while this entry is still being ended right
-                        now — an already-paused one locked its bill in earlier. */}
                     {!e.session.endedAt && (
-                      <>
-                        <TextField
-                          type="datetime-local"
-                          size="small"
-                          label="Correct start time"
-                          value={startEdits[e.resource.id] ?? toDatetimeLocal(new Date(e.session.startedAt))}
-                          onChange={(ev) => setStartEdits((prev) => ({ ...prev, [e.resource.id]: ev.target.value }))}
-                          slotProps={{ inputLabel: { shrink: true } }}
-                          sx={{ mt: 1, mb: 0.5 }}
-                        />
-                        <FormControlLabel
-                          sx={{ ml: 0, display: "block" }}
-                          control={
-                            <Checkbox
-                              size="small"
-                              checked={forceHappyHourIds.has(e.resource.id)}
-                              onChange={() => toggleForceHappyHour(e.resource.id)}
-                            />
-                          }
-                          label={<Typography variant="caption">Bill at Happy Hour rate (whole session)</Typography>}
-                        />
-                      </>
+                      <FormControlLabel
+                        sx={{ ml: 0, display: "block" }}
+                        control={
+                          <Checkbox
+                            size="small"
+                            checked={forceHappyHourIds.has(e.resource.id)}
+                            onChange={() => toggleForceHappyHour(e.resource.id)}
+                          />
+                        }
+                        label={<Typography variant="caption">Bill at Happy Hour rate (whole session)</Typography>}
+                      />
                     )}
                   </Box>
                 ))}
