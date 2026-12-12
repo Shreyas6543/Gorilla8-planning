@@ -247,3 +247,19 @@ export async function endSession(input: EndSessionInput): Promise<boolean> {
     return false;
   }
 }
+
+// Permanently removes a session row — works regardless of state (still
+// active, paused/unpaid, or already paid) per Shreyas: "give me a option
+// to delete the session... when it's already billed also when it's
+// paused also." Note this does NOT reverse a wallet redemption already
+// applied to this session — that's a separate, deliberate action (see
+// WalletAdminPage.tsx's own delete-customer flow) if that's ever needed.
+export async function deleteSession(sessionId: number): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return false;
+  try {
+    const { error } = await supabase.from("sessions").delete().eq("id", sessionId);
+    return !error;
+  } catch {
+    return false;
+  }
+}

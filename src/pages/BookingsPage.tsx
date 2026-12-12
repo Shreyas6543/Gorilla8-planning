@@ -30,6 +30,7 @@ import {
   loadPendingGroupSessions,
   startSession,
   endSession,
+  deleteSession,
   computeSessionCost,
   type Resource,
   type Session,
@@ -143,6 +144,7 @@ export function BookingsPage() {
   const [pageError, setPageError] = useState<string | null>(null);
   const [recentSessions, setRecentSessions] = useState<Session[]>([]);
   const [pendingSessions, setPendingSessions] = useState<Session[]>([]);
+  const [deleteConfirmSession, setDeleteConfirmSession] = useState<Session | null>(null);
 
   // Derived from endAt (editable, defaults to now) rather than a value
   // frozen when the dialog opened — editing the end time recomputes the
@@ -387,6 +389,39 @@ export function BookingsPage() {
     await closeOutDialog(0, null, null, false);
   }
 
+  // Permanently removes a session row regardless of its state (still
+  // active, paused/unpaid, or already paid) — per Shreyas: "give me a
+  // option to delete the session... when it's already billed also when
+  // it's paused also." Reachable from the checkout dialog (per entry) and
+  // from Booking History (any past session).
+  async function handleDeleteSession() {
+    if (!deleteConfirmSession) return;
+    const id = deleteConfirmSession.id;
+    setBusy(true);
+    const ok = await deleteSession(id);
+    setBusy(false);
+    setDeleteConfirmSession(null);
+    if (!ok) {
+      setStatus("Couldn't delete that session — try again.");
+      return;
+    }
+    setSessionsByResource((prev) => {
+      const next = { ...prev };
+      for (const [resourceId, s] of Object.entries(next)) {
+        if (s.id === id) delete next[resourceId];
+      }
+      return next;
+    });
+    setEndDialog((prev) => {
+      if (!prev) return prev;
+      const next = prev.filter((e) => e.session.id !== id);
+      return next.length > 0 ? next : null;
+    });
+    void refresh();
+    void refreshHistory();
+    void refreshPending();
+  }
+
   async function handleConfirmEnd() {
     if (!endDialog || endDialog.length === 0) return;
     setStatus(null);
@@ -516,7 +551,7 @@ export function BookingsPage() {
             </Box>
           )}
 
-          <BookingHistory sessions={recentSessions} />
+          <BookingHistory sessions={recentSessions} onDeleteSession={setDeleteConfirmSession} />
         </Stack>
       </Container>
 
@@ -625,11 +660,16 @@ export function BookingsPage() {
                           {formatElapsed(e.session.startedAt, new Date(effectiveEndedAt(e.session)))} · ₹{endSubtotals[i]}
                         </Typography>
                       </Box>
-                      {endDialog.length > 1 && (
-                        <Button size="small" onClick={() => handleRemoveFromCheckout(e.resource.id)} sx={{ color: "text.secondary", minWidth: 0 }}>
-                          Remove
+                      <Stack direction="row" spacing={0.5}>
+                        {endDialog.length > 1 && (
+                          <Button size="small" onClick={() => handleRemoveFromCheckout(e.resource.id)} sx={{ color: "text.secondary", minWidth: 0 }}>
+                            Remove
+                          </Button>
+                        )}
+                        <Button size="small" onClick={() => setDeleteConfirmSession(e.session)} sx={{ color: "#FF6B6B", minWidth: 0 }}>
+                          Delete
                         </Button>
-                      )}
+                      </Stack>
                     </Stack>
                     {/* Only offered while this entry is still being ended right
                         now — an already-paused one locked its bill in earlier. */}
@@ -770,6 +810,33 @@ export function BookingsPage() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      {/* Shared delete confirmation — reachable from the checkout dialog
+          (per entry, any state) and from Booking History (any past,
+          already-paid session). Permanent; does not reverse a redemption. */}
+      <Dialog open={Boolean(deleteConfirmSession)} onClose={() => setDeleteConfirmSession(null)} fullWidth maxWidth="xs">
+        <DialogTitle>Delete this session?</DialogTitle>
+        <DialogContent>
+          {deleteConfirmSession && (
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+              {resourceLabel(deleteConfirmSession.resourceId)}
+              {deleteConfirmSession.players ? ` · ${deleteConfirmSession.players}p` : ""} ·{" "}
+              {new Date(deleteConfirmSession.startedAt).toLocaleString("en-IN")}
+              {deleteConfirmSession.amount != null ? ` · ₹${deleteConfirmSession.amount}` : ""}
+              <br />
+              <br />
+              This permanently removes the session record. It does not reverse any wallet redemption already applied
+              to it.
+            </Typography>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteConfirmSession(null)}>Cancel</Button>
+          <Button variant="contained" color="error" disabled={busy} onClick={handleDeleteSession}>
+            Delete permanently
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }
@@ -838,7 +905,7 @@ function ResourceGroup({
 // "where can I see the booking history from the admin side" — completed
 // sessions (`endedAt` set), newest first, plus a few today-scoped totals.
 // Active sessions aren't in this list — they're the resource grid above.
-function BookingHistory({ sessions }: { sessions: Session[] }) {
+function BookingHistory({ sessions, onDeleteSession }: { sessions: Session[]; onDeleteSession: (session: Session) => void }) {
   const [range, setRange] = useState<ChartRange>({ kind: "days", days: 1 });
   const [customMode, setCustomMode] = useState(false);
   const [customFrom, setCustomFrom] = useState("");
@@ -964,7 +1031,12 @@ function BookingHistory({ sessions }: { sessions: Session[] }) {
       ) : (
         <Stack spacing={1}>
           {inRange.map((s) => (
-            <Paper key={s.id} elevation={0} sx={{ p: 1.5, borderRadius: 2.5 }}>
+            <Paper
+              key={s.id}
+              elevation={0}
+              onClick={() => onDeleteSession(s)}
+              sx={{ p: 1.5, borderRadius: 2.5, cursor: "pointer", "&:hover": { bgcolor: "rgba(255,107,107,0.06)" } }}
+            >
               <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "flex-start", gap: 2 }}>
                 <Box>
                   <Typography variant="body2" sx={{ fontWeight: 700 }}>
