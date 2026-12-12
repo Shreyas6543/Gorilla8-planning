@@ -688,6 +688,9 @@ export function BookingsPage() {
                     + Add redemption
                   </Button>
                 </Stack>
+                <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mb: 1 }}>
+                  Can't be combined with Happy Hour pricing — only redeem against sessions billed at regular rates.
+                </Typography>
 
                 {redemptions.length === 0 && (
                   <Typography variant="body2" sx={{ color: "text.secondary" }}>

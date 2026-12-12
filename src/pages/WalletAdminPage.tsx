@@ -185,6 +185,10 @@ export function WalletAdminPage() {
                   <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
                     Redeem (at the counter)
                   </Typography>
+                  <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mb: 1 }}>
+                    Can't be combined with Happy Hour pricing — only redeem against a session billed at regular
+                    rates.
+                  </Typography>
                   <Stack direction="row" spacing={1.5} sx={{ mb: 2.5 }}>
                     <TextField
                       size="small"
