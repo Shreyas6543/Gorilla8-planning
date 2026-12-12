@@ -223,6 +223,10 @@ export interface EndSessionInput {
   // to another resource and payment will happen once everything's done.
   // Defaults to true (pay now, the original/normal behavior).
   paid?: boolean;
+  // Corrects the start time at checkout — "we don't know when the session
+  // started... I need that information to be shown there and also edit
+  // information there" per Shreyas. Omit to leave it unchanged.
+  startedAt?: string;
 }
 
 export async function endSession(input: EndSessionInput): Promise<boolean> {
@@ -233,6 +237,7 @@ export async function endSession(input: EndSessionInput): Promise<boolean> {
     const { error } = await supabase
       .from("sessions")
       .update({
+        ...(input.startedAt ? { started_at: input.startedAt } : {}),
         ended_at: input.endedAt,
         amount: finalAmount,
         discount_amount: input.discountAmount,

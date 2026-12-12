@@ -138,6 +138,12 @@ export function BookingsPage() {
   // NOW (an already-paused entry's bill was locked in when it was paused;
   // see endSubtotals below).
   const [forceHappyHourIds, setForceHappyHourIds] = useState<Set<string>>(new Set());
+  // Per-resource start-time corrections at checkout — "we don't know when
+  // the session started... I need that information to be shown there and
+  // also edit information there" per Shreyas. Only offered for entries
+  // still being ended right now (same scoping as the Happy Hour override);
+  // a paused entry's start time is already locked into its stored bill.
+  const [startEdits, setStartEdits] = useState<Record<string, string>>({});
   const [redemptions, setRedemptions] = useState<RedemptionRow[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -155,14 +161,25 @@ export function BookingsPage() {
   function effectiveEndedAt(session: Session): string {
     return session.endedAt ?? endedAtIso;
   }
+  function effectiveStartedAt(resourceId: string, session: Session): string {
+    const edited = startEdits[resourceId];
+    return edited ? new Date(edited).toISOString() : session.startedAt;
+  }
   // Already-paused entries keep their frozen, previously-computed amount —
   // their bill was decided (including any Happy Hour override) when they
   // were paused. Only still-active entries recompute live, respecting
-  // whatever's checked in forceHappyHourIds right now.
+  // whatever's checked in forceHappyHourIds and whatever start time is set
+  // right now.
   const endSubtotals = (endDialog ?? []).map((e) =>
     e.session.endedAt !== null
       ? (e.session.amount ?? 0)
-      : computeSessionCost(e.resource.type, e.session.players, e.session.startedAt, effectiveEndedAt(e.session), forceHappyHourIds.has(e.resource.id)),
+      : computeSessionCost(
+          e.resource.type,
+          e.session.players,
+          effectiveStartedAt(e.resource.id, e.session),
+          effectiveEndedAt(e.session),
+          forceHappyHourIds.has(e.resource.id),
+        ),
   );
   const combinedSubtotal = endSubtotals.reduce((a, b) => a + b, 0);
   const totalRedeemed = redemptions.reduce((sum, r) => sum + (r.wallet && r.wallet !== "not_found" ? Number(r.amount) || 0 : 0), 0);
@@ -238,6 +255,7 @@ export function BookingsPage() {
     setEndDialog(entries);
     setEndAt(toDatetimeLocal(new Date()));
     setForceHappyHourIds(new Set());
+    setStartEdits({});
     setRedemptions([]);
     setStatus(null);
   }
@@ -344,6 +362,10 @@ export function BookingsPage() {
           discountReason,
           phone: redeemedPhone,
           endedAt: effectiveEndedAt(e.session),
+          // Already-paused entries keep whatever start time they already
+          // have — only a still-active entry's start time can be corrected
+          // in this dialog.
+          startedAt: e.session.endedAt !== null ? undefined : effectiveStartedAt(e.resource.id, e.session),
           groupId,
           paid,
         }),
@@ -657,7 +679,14 @@ export function BookingsPage() {
                           )}
                         </Typography>
                         <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                          {formatElapsed(e.session.startedAt, new Date(effectiveEndedAt(e.session)))} · ₹{endSubtotals[i]}
+                          Started {new Date(effectiveStartedAt(e.resource.id, e.session)).toLocaleString("en-IN", {
+                            day: "numeric",
+                            month: "short",
+                            hour: "numeric",
+                            minute: "2-digit",
+                          })}{" "}
+                          · {formatElapsed(effectiveStartedAt(e.resource.id, e.session), new Date(effectiveEndedAt(e.session)))} · ₹
+                          {endSubtotals[i]}
                         </Typography>
                       </Box>
                       <Stack direction="row" spacing={0.5}>
@@ -674,17 +703,28 @@ export function BookingsPage() {
                     {/* Only offered while this entry is still being ended right
                         now — an already-paused one locked its bill in earlier. */}
                     {!e.session.endedAt && (
-                      <FormControlLabel
-                        sx={{ ml: 0 }}
-                        control={
-                          <Checkbox
-                            size="small"
-                            checked={forceHappyHourIds.has(e.resource.id)}
-                            onChange={() => toggleForceHappyHour(e.resource.id)}
-                          />
-                        }
-                        label={<Typography variant="caption">Bill at Happy Hour rate (whole session)</Typography>}
-                      />
+                      <>
+                        <TextField
+                          type="datetime-local"
+                          size="small"
+                          label="Correct start time"
+                          value={startEdits[e.resource.id] ?? toDatetimeLocal(new Date(e.session.startedAt))}
+                          onChange={(ev) => setStartEdits((prev) => ({ ...prev, [e.resource.id]: ev.target.value }))}
+                          slotProps={{ inputLabel: { shrink: true } }}
+                          sx={{ mt: 1, mb: 0.5 }}
+                        />
+                        <FormControlLabel
+                          sx={{ ml: 0, display: "block" }}
+                          control={
+                            <Checkbox
+                              size="small"
+                              checked={forceHappyHourIds.has(e.resource.id)}
+                              onChange={() => toggleForceHappyHour(e.resource.id)}
+                            />
+                          }
+                          label={<Typography variant="caption">Bill at Happy Hour rate (whole session)</Typography>}
+                        />
+                      </>
                     )}
                   </Box>
                 ))}
