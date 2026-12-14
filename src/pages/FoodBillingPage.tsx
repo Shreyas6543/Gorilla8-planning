@@ -382,9 +382,9 @@ export function FoodBillingPage() {
 
             <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(4, 1fr)" }, gap: 2, mb: 2.5 }}>
               <MetricCard label="Orders" value={String(inRange.length)} />
-              <MetricCard label="Revenue (sell)" value={`₹${rangeRevenue}`} accent="#39FF88" />
+              <MetricCard label="Gross Profit" value={`₹${rangeRevenue}`} accent="#39FF88" sublabel="total sell price" />
               <MetricCard label="Cost (buy)" value={`₹${rangeCost}`} accent="#FF6B6B" sublabel="resold items only" />
-              <MetricCard label="Profit" value={`₹${rangeProfit}`} accent="#F2C744" size="lg" />
+              <MetricCard label="Net Profit" value={`₹${rangeProfit}`} accent="#F2C744" size="lg" sublabel="gross − cost" />
             </Box>
 
             <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
@@ -445,7 +445,7 @@ export function FoodBillingPage() {
                         </Typography>
                         {orderCost(order) > 0 && (
                           <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
-                            profit ₹{orderProfit(order)}
+                            net ₹{orderProfit(order)}
                           </Typography>
                         )}
                       </Box>
