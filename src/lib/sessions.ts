@@ -190,6 +190,35 @@ export async function resumeClock(sessionId: number): Promise<boolean> {
   }
 }
 
+// Reactivates a session that was ended via "Pause (pay later)" (ended_at
+// set, paid_at still null — group-paused, waiting for a companion session
+// or just sitting in Pending Payment) back into a live, running session —
+// "I want an option to pause the particular session and then resume it
+// later" per Shreyas, covering the case where the customer comes back to
+// continue the SAME booking rather than start a new one. The time it sat
+// paused-for-payment is credited into paused_ms, same mechanism as the
+// literal clock pause, so the eventual bill still excludes that gap.
+export async function resumeSession(sessionId: number): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return false;
+  try {
+    const { data: current, error: fetchError } = await supabase
+      .from("sessions")
+      .select("ended_at, paused_ms")
+      .eq("id", sessionId)
+      .maybeSingle();
+    if (fetchError || !current || typeof current.ended_at !== "string") return false;
+    const gapMs = Math.max(0, Date.now() - new Date(current.ended_at).getTime());
+    const newPausedMs = (Number(current.paused_ms) || 0) + gapMs;
+    const { error } = await supabase
+      .from("sessions")
+      .update({ ended_at: null, amount: null, discount_amount: 0, discount_reason: null, phone: null, paused_ms: newPausedMs })
+      .eq("id", sessionId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 // Corrects a session's start time in isolation — doesn't touch anything
 // else (unlike endSession's startedAt override, which only applies when
 // closing out the session). Used by the Pending Payment popup's edit-time

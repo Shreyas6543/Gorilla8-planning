@@ -35,6 +35,7 @@ import {
   deleteSession,
   pauseClock,
   resumeClock,
+  resumeSession,
   updateSessionStart,
   computeSessionCost,
   type Resource,
@@ -318,6 +319,27 @@ export function BookingsPage() {
       if (!prev || prev.length <= 1) return prev; // always keep at least one
       return prev.filter((e) => e.resource.id !== resourceId);
     });
+  }
+
+  // Reactivates a group/pay-later-paused entry right from the checkout
+  // dialog — the customer came back to continue THIS booking instead of
+  // paying it out now. Pulls it out of the current checkout (it's active
+  // again, not being finalized) rather than just removing it from view.
+  async function handleResumeEntry(session: Session) {
+    setBusy(true);
+    const ok = await resumeSession(session.id);
+    setBusy(false);
+    if (!ok) {
+      setStatus("Couldn't resume that session — try again.");
+      return;
+    }
+    setEndDialog((prev) => {
+      if (!prev) return prev;
+      const next = prev.filter((e) => e.session.id !== session.id);
+      return next.length > 0 ? next : null;
+    });
+    void refresh();
+    void refreshPending();
   }
 
   function addRedemptionRow() {
@@ -851,6 +873,14 @@ export function BookingsPage() {
                         {endDialog.length > 1 && (
                           <Button size="small" onClick={() => handleRemoveFromCheckout(e.resource.id)} sx={{ color: "text.secondary", minWidth: 0 }}>
                             Remove
+                          </Button>
+                        )}
+                        {/* A group/pay-later-paused entry (ended_at set) can
+                            be reactivated instead of finalized — the
+                            customer came back to keep playing. */}
+                        {e.session.endedAt !== null && (
+                          <Button size="small" onClick={() => handleResumeEntry(e.session)} disabled={busy} sx={{ color: "#39FF88", minWidth: 0 }}>
+                            Resume
                           </Button>
                         )}
                         <Button size="small" onClick={() => setDeleteConfirmSession(e.session)} sx={{ color: "#FF6B6B", minWidth: 0 }}>
