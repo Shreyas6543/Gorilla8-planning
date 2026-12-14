@@ -46,6 +46,15 @@ export interface Session {
   // waiting to be combined with something else at checkout).
   groupId: number | null;
   paidAt: string | null;
+  // A literal clock pause on a RUNNING session — "pause the particular
+  // session and resume it later," distinct from the group/paid pause above
+  // (that one ends the clock and frees the resource for a deferred
+  // combined bill; this one keeps the resource reserved and just stops
+  // billing time from accruing). `pausedAt` set = paused right now;
+  // `pausedMs` is the cumulative total across every pause/resume cycle,
+  // fed into computeSessionCost to exclude paused time from the bill.
+  pausedAt: string | null;
+  pausedMs: number;
 }
 
 function toSession(r: Record<string, unknown>): Session {
@@ -62,6 +71,8 @@ function toSession(r: Record<string, unknown>): Session {
     phone: typeof r.phone === "string" ? r.phone : null,
     groupId: r.group_id == null ? null : Number(r.group_id),
     paidAt: typeof r.paid_at === "string" ? r.paid_at : null,
+    pausedAt: typeof r.paused_at === "string" ? r.paused_at : null,
+    pausedMs: Number(r.paused_ms) || 0,
   };
 }
 
@@ -143,6 +154,42 @@ export async function startSession(
   }
 }
 
+// Stops the clock on a RUNNING session without ending it — the resource
+// stays reserved, billing just stops accruing until resumeClock(). Only
+// meaningful while the session is still active (endedAt null); the UI
+// gates this (only offers Pause when !pausedAt && !endedAt).
+export async function pauseClock(sessionId: number): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return false;
+  try {
+    const { error } = await supabase.from("sessions").update({ paused_at: new Date().toISOString() }).eq("id", sessionId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+// Re-reads the current paused_at rather than trusting a value the caller
+// already has, same race-safety reasoning as redeemCredit() in
+// qrFunnel.ts — adds the elapsed pause duration onto the cumulative total
+// and clears paused_at.
+export async function resumeClock(sessionId: number): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return false;
+  try {
+    const { data: current, error: fetchError } = await supabase
+      .from("sessions")
+      .select("paused_at, paused_ms")
+      .eq("id", sessionId)
+      .maybeSingle();
+    if (fetchError || !current || typeof current.paused_at !== "string") return false;
+    const addedMs = Math.max(0, Date.now() - new Date(current.paused_at).getTime());
+    const newPausedMs = (Number(current.paused_ms) || 0) + addedMs;
+    const { error } = await supabase.from("sessions").update({ paused_at: null, paused_ms: newPausedMs }).eq("id", sessionId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 function baseRatePerHour(resourceType: ResourceType, players: number | null): number {
   if (resourceType === "pool") return POOL_RATE_PER_HOUR;
   const match = PS5_RATES_BY_PLAYERS.find((r) => r.players === players);
@@ -188,25 +235,39 @@ function splitMinutesByHappyHour(start: Date, end: Date): { happyMinutes: number
 // rate regardless of actual time-of-day, instead of the automatic
 // window-based split below. Admin discretion for a specific customer, not
 // a replacement for the automatic calculation — which stays the default.
+// `pausedMs` — added 2026-12-14/15 for the literal pause/resume feature:
+// proportionally scales the subtotal down by whatever fraction of the
+// (start, end) span was paused, rather than subtracting a flat rupee
+// amount — since we don't track exactly WHEN within the span the pause(s)
+// happened, there's no way to know which rate (happy vs regular) those
+// minutes would've fallen under, so a proportional discount across the
+// whole bill is the fairest simple approximation.
 export function computeSessionCost(
   resourceType: ResourceType,
   players: number | null,
   startedAt: string,
   endedAt: string,
   forceHappyHour = false,
+  pausedMs = 0,
 ): number {
   const start = new Date(startedAt);
   const end = new Date(endedAt);
   const rate = baseRatePerHour(resourceType, players);
   const happyRate = discounted(rate, HAPPY_HOUR_DISCOUNT_PCT);
 
+  let subtotal: number;
   if (forceHappyHour) {
     const totalMinutes = Math.max(0, (end.getTime() - start.getTime()) / 60000);
-    return Math.max(0, Math.round((totalMinutes / 60) * happyRate));
+    subtotal = (totalMinutes / 60) * happyRate;
+  } else {
+    const { happyMinutes, regularMinutes } = splitMinutesByHappyHour(start, end);
+    subtotal = (regularMinutes / 60) * rate + (happyMinutes / 60) * happyRate;
   }
 
-  const { happyMinutes, regularMinutes } = splitMinutesByHappyHour(start, end);
-  const subtotal = (regularMinutes / 60) * rate + (happyMinutes / 60) * happyRate;
+  const totalMs = Math.max(1, end.getTime() - start.getTime());
+  const activeFraction = Math.max(0, Math.min(1, 1 - pausedMs / totalMs));
+  subtotal *= activeFraction;
+
   return Math.max(0, Math.round(subtotal));
 }
 

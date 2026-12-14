@@ -217,3 +217,15 @@ alter table food_orders disable row level security;
 --    already being a snapshot, not a join.
 alter table menu_items add column if not exists buy_price numeric;
 alter table food_orders add column if not exists linked_session_id bigint;
+
+-- Added 2026-12-14 — a literal pause/resume on a RUNNING session (distinct
+-- from the existing "Pause (pay later)" on the checkout dialog, which ends
+-- the clock and frees the resource for a deferred combined bill). This is
+-- for "customer stepped out for a bit, don't bill them for the gap" — the
+-- resource stays reserved/occupied, the clock just stops accruing cost
+-- until resumed. `paused_at` is set while currently paused (null = not
+-- paused right now); `paused_ms` is the CUMULATIVE total across every
+-- pause/resume cycle on this session, added to on each resume. See
+-- computeSessionCost's pausedMs parameter in src/lib/sessions.ts.
+alter table sessions add column if not exists paused_at timestamptz;
+alter table sessions add column if not exists paused_ms bigint not null default 0;

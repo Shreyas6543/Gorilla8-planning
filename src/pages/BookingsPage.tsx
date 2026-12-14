@@ -33,6 +33,8 @@ import {
   startSession,
   endSession,
   deleteSession,
+  pauseClock,
+  resumeClock,
   computeSessionCost,
   type Resource,
   type Session,
@@ -161,21 +163,24 @@ export function BookingsPage() {
   // Derived from endAt (editable, defaults to now) rather than a value
   // frozen when the dialog opened — editing the end time recomputes the
   // bill live, same idea as the start-time field. Only applies to entries
-  // that are still actually running — a paused entry already has its own
-  // frozen endedAt, which editing the shared field must NOT disturb.
+  // that are still actually running — a group/pay-later-paused entry
+  // already has its own frozen endedAt, which editing the shared field
+  // must NOT disturb. A clock-paused-but-not-ended entry (pausedAt set)
+  // freezes at the moment it was paused instead, same reasoning as the
+  // resource tile's frozen display.
   const endedAtIso = endAt ? new Date(endAt).toISOString() : new Date().toISOString();
   function effectiveEndedAt(session: Session): string {
-    return session.endedAt ?? endedAtIso;
+    return session.endedAt ?? session.pausedAt ?? endedAtIso;
   }
   function effectiveStartedAt(resourceId: string, session: Session): string {
     const edited = startEdits[resourceId];
     return edited ? new Date(edited).toISOString() : session.startedAt;
   }
-  // Already-paused entries keep their frozen, previously-computed amount —
-  // their bill was decided (including any Happy Hour override) when they
-  // were paused. Only still-active entries recompute live, respecting
-  // whatever's checked in forceHappyHourIds and whatever start time is set
-  // right now.
+  // Already-paid/group-paused entries keep their frozen, previously-computed
+  // amount — their bill was decided (including any Happy Hour override)
+  // when they were paused. Only still-active entries recompute live,
+  // respecting whatever's checked in forceHappyHourIds, whatever start
+  // time is set right now, and any clock-pause time already accumulated.
   const endSubtotals = (endDialog ?? []).map((e) =>
     e.session.endedAt !== null
       ? (e.session.amount ?? 0)
@@ -185,6 +190,7 @@ export function BookingsPage() {
           effectiveStartedAt(e.resource.id, e.session),
           effectiveEndedAt(e.session),
           forceHappyHourIds.has(e.resource.id),
+          e.session.pausedMs,
         ),
   );
   const combinedSubtotal = endSubtotals.reduce((a, b) => a + b, 0);
@@ -422,9 +428,24 @@ export function BookingsPage() {
 
   // Stop the clock, defer payment entirely — no discount, nothing redeemed
   // yet. "Confirm & Pay" below is the only place money actually moves.
+  // NOT the same as the clock pause/resume below — this one ends the
+  // session (frees the resource) for a deferred combined bill; that one
+  // keeps the resource reserved and just stops time from accruing.
   async function handlePause() {
     setStatus(null);
     await closeOutDialog(0, null, null, false);
+  }
+
+  // Literal clock pause/resume on a resource tile — "pause the particular
+  // session and resume it later" per Shreyas. The resource stays reserved
+  // the whole time; this toggle never touches sessionsByResource's
+  // membership, just the one session's pausedAt/pausedMs.
+  async function handleToggleClock(session: Session) {
+    setBusy(true);
+    const ok = session.pausedAt ? await resumeClock(session.id) : await pauseClock(session.id);
+    setBusy(false);
+    if (ok) void refresh();
+    else setPageError("Couldn't update the session's clock — try again.");
   }
 
   // Permanently removes a session row regardless of its state (still
@@ -542,6 +563,7 @@ export function BookingsPage() {
             sessionsByResource={sessionsByResource}
             now={now}
             onClick={handleResourceClick}
+            onToggleClock={handleToggleClock}
           />
           <ResourceGroup
             title="PS5 Stations"
@@ -549,6 +571,7 @@ export function BookingsPage() {
             sessionsByResource={sessionsByResource}
             now={now}
             onClick={handleResourceClick}
+            onToggleClock={handleToggleClock}
           />
 
           {pendingGroups.size > 0 && (
@@ -558,15 +581,24 @@ export function BookingsPage() {
               </Typography>
               <Stack spacing={1.5}>
                 {[...pendingGroups.entries()].map(([groupId, members]) => {
-                  // Paused members use their already-locked-in amount (set
-                  // when paused, including any Happy Hour override chosen
-                  // then) — only a still-active member recomputes live.
+                  // Group/pay-later-paused members use their already-locked-in
+                  // amount (set when paused, including any Happy Hour override
+                  // chosen then) — only a still-active member recomputes
+                  // live, freezing at pausedAt (and excluding pausedMs) if
+                  // it's currently clock-paused too.
                   const subtotal = members.reduce(
                     (sum, m) =>
                       sum +
                       (m.session.endedAt !== null
                         ? (m.session.amount ?? 0)
-                        : computeSessionCost(m.resource.type, m.session.players, m.session.startedAt, now.toISOString())),
+                        : computeSessionCost(
+                            m.resource.type,
+                            m.session.players,
+                            m.session.startedAt,
+                            (m.session.pausedAt ? new Date(m.session.pausedAt) : now).toISOString(),
+                            false,
+                            m.session.pausedMs,
+                          )),
                     0,
                   );
                   return (
@@ -930,12 +962,14 @@ function ResourceGroup({
   sessionsByResource,
   now,
   onClick,
+  onToggleClock,
 }: {
   title: string;
   resources: Resource[];
   sessionsByResource: Record<string, Session>;
   now: Date;
   onClick: (resource: Resource) => void;
+  onToggleClock: (session: Session) => void;
 }) {
   return (
     <Box>
@@ -945,6 +979,11 @@ function ResourceGroup({
       <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", sm: "1fr 1fr 1fr 1fr" }, gap: 1.5 }}>
         {resources.map((resource) => {
           const active = sessionsByResource[resource.id];
+          // Clock-paused: frozen at the moment it was paused, not ticking
+          // with `now` — same idea as a paused video, not ended, just not
+          // accruing cost right now.
+          const isClockPaused = Boolean(active?.pausedAt);
+          const displayEnd = isClockPaused ? new Date(active!.pausedAt as string) : now;
           return (
             <Paper
               key={resource.id}
@@ -954,8 +993,12 @@ function ResourceGroup({
                 p: 2,
                 borderRadius: 3,
                 cursor: "pointer",
-                border: active ? "1px solid rgba(57,255,136,0.5)" : "1px solid rgba(255,255,255,0.08)",
-                bgcolor: active ? "rgba(57,255,136,0.08)" : "background.paper",
+                border: active
+                  ? isClockPaused
+                    ? "1px solid rgba(242,199,68,0.5)"
+                    : "1px solid rgba(57,255,136,0.5)"
+                  : "1px solid rgba(255,255,255,0.08)",
+                bgcolor: active ? (isClockPaused ? "rgba(242,199,68,0.08)" : "rgba(57,255,136,0.08)") : "background.paper",
               }}
             >
               <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
@@ -963,14 +1006,35 @@ function ResourceGroup({
               </Typography>
               {active ? (
                 <>
-                  <Chip label="In session" size="small" color="primary" sx={{ mt: 1, mb: 1, color: "#04140a", fontWeight: 700 }} />
+                  <Chip
+                    label={isClockPaused ? "Clock paused" : "In session"}
+                    size="small"
+                    sx={{
+                      mt: 1,
+                      mb: 1,
+                      fontWeight: 700,
+                      bgcolor: isClockPaused ? "#F2C744" : "primary.main",
+                      color: "#04140a",
+                    }}
+                  />
                   <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                    {formatElapsed(active.startedAt, now)}
+                    {formatElapsed(active.startedAt, displayEnd)}
                     {active.players ? ` · ${active.players}p` : ""}
                   </Typography>
-                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                    ₹{computeSessionCost(resource.type, active.players, active.startedAt, now.toISOString())}
+                  <Typography variant="body2" sx={{ fontWeight: 700, mb: 1 }}>
+                    ₹{computeSessionCost(resource.type, active.players, active.startedAt, displayEnd.toISOString(), false, active.pausedMs)}
                   </Typography>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleClock(active);
+                    }}
+                    sx={{ minWidth: 0, fontSize: "0.72rem", borderColor: "rgba(255,255,255,0.2)" }}
+                  >
+                    {isClockPaused ? "Resume" : "Pause"}
+                  </Button>
                 </>
               ) : (
                 <Typography variant="body2" sx={{ color: "text.secondary", mt: 1 }}>
