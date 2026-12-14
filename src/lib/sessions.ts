@@ -190,6 +190,20 @@ export async function resumeClock(sessionId: number): Promise<boolean> {
   }
 }
 
+// Corrects a session's start time in isolation — doesn't touch anything
+// else (unlike endSession's startedAt override, which only applies when
+// closing out the session). Used by the Pending Payment popup's edit-time
+// field.
+export async function updateSessionStart(sessionId: number, startedAt: string): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return false;
+  try {
+    const { error } = await supabase.from("sessions").update({ started_at: startedAt }).eq("id", sessionId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 function baseRatePerHour(resourceType: ResourceType, players: number | null): number {
   if (resourceType === "pool") return POOL_RATE_PER_HOUR;
   const match = PS5_RATES_BY_PLAYERS.find((r) => r.players === players);

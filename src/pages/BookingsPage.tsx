@@ -35,6 +35,7 @@ import {
   deleteSession,
   pauseClock,
   resumeClock,
+  updateSessionStart,
   computeSessionCost,
   type Resource,
   type Session,
@@ -159,6 +160,11 @@ export function BookingsPage() {
   const [recentSessions, setRecentSessions] = useState<Session[]>([]);
   const [pendingSessions, setPendingSessions] = useState<Session[]>([]);
   const [deleteConfirmSession, setDeleteConfirmSession] = useState<Session | null>(null);
+  // Pending Payment's per-member popup — "a popup when clicked on it to
+  // edit the time and all and a button there to resume that booking" per
+  // Shreyas, replacing the old inline Pause/Resume button on each member.
+  const [pendingMemberDialog, setPendingMemberDialog] = useState<{ resource: Resource; session: Session } | null>(null);
+  const [pendingStartEdit, setPendingStartEdit] = useState("");
 
   // Derived from endAt (editable, defaults to now) rather than a value
   // frozen when the dialog opened — editing the end time recomputes the
@@ -457,6 +463,31 @@ export function BookingsPage() {
     }
   }
 
+  function openPendingMemberDialog(entry: { resource: Resource; session: Session }) {
+    setPendingMemberDialog(entry);
+    setPendingStartEdit(toDatetimeLocal(new Date(entry.session.startedAt)));
+  }
+
+  async function handleSavePendingStart() {
+    if (!pendingMemberDialog || !pendingStartEdit) return;
+    setBusy(true);
+    const ok = await updateSessionStart(pendingMemberDialog.session.id, new Date(pendingStartEdit).toISOString());
+    setBusy(false);
+    if (ok) {
+      void refresh();
+      void refreshPending();
+      setPendingMemberDialog(null);
+    } else {
+      setPageError("Couldn't update the start time — try again.");
+    }
+  }
+
+  async function handlePendingToggleClock() {
+    if (!pendingMemberDialog) return;
+    await handleToggleClock(pendingMemberDialog.session);
+    setPendingMemberDialog(null);
+  }
+
   // Permanently removes a session row regardless of its state (still
   // active, paused/unpaid, or already paid) — per Shreyas: "give me a
   // option to delete the session... when it's already billed also when
@@ -623,23 +654,31 @@ export function BookingsPage() {
                           const stillRunning = m.session.endedAt === null;
                           const clockPaused = Boolean(m.session.pausedAt);
                           return (
-                            <Stack key={m.resource.id} direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
+                            <Stack
+                              key={m.resource.id}
+                              direction="row"
+                              onClick={() => stillRunning && openPendingMemberDialog(m)}
+                              sx={{
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                cursor: stillRunning ? "pointer" : "default",
+                                borderRadius: 1.5,
+                                px: 0.75,
+                                py: 0.25,
+                                "&:hover": stillRunning ? { bgcolor: "rgba(255,255,255,0.04)" } : undefined,
+                              }}
+                            >
                               <Typography variant="body2" sx={{ color: "text.secondary" }}>
                                 {m.resource.label} ·{" "}
                                 {!stillRunning ? "Paused (pending payment)" : clockPaused ? "Clock paused" : "Running"}
                               </Typography>
                               {/* Only a still-running member has a clock to
-                                  pause/resume — a group/pay-later-paused one's
-                                  bill is already locked in. */}
+                                  pause/resume/correct — a group/pay-later-paused
+                                  one's bill is already locked in. */}
                               {stillRunning && (
-                                <Button
-                                  size="small"
-                                  variant="outlined"
-                                  onClick={() => handleToggleClock(m.session)}
-                                  sx={{ minWidth: 0, fontSize: "0.72rem", borderColor: "rgba(255,255,255,0.2)" }}
-                                >
-                                  {clockPaused ? "Resume" : "Pause"}
-                                </Button>
+                                <Typography variant="caption" sx={{ color: "#3DB2FF" }}>
+                                  Edit
+                                </Typography>
                               )}
                             </Stack>
                           );
@@ -953,6 +992,38 @@ export function BookingsPage() {
           </Button>
           <Button variant="contained" disabled={busy} sx={{ color: "#04140a" }} onClick={handleConfirmEnd}>
             Confirm & Pay
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Pending Payment's per-member popup — edit the start time and/or
+          pause/resume the clock, without opening the full checkout dialog. */}
+      <Dialog open={Boolean(pendingMemberDialog)} onClose={() => setPendingMemberDialog(null)} fullWidth maxWidth="xs">
+        <DialogTitle>{pendingMemberDialog?.resource.label}</DialogTitle>
+        <DialogContent>
+          {pendingMemberDialog && (
+            <Stack spacing={2}>
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                {pendingMemberDialog.session.pausedAt ? "Clock paused" : "Running"}
+              </Typography>
+              <TextField
+                type="datetime-local"
+                size="small"
+                label="Start time"
+                value={pendingStartEdit}
+                onChange={(e) => setPendingStartEdit(e.target.value)}
+                slotProps={{ inputLabel: { shrink: true } }}
+              />
+              <Button variant="outlined" onClick={handleSavePendingStart} disabled={busy}>
+                Save start time
+              </Button>
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setPendingMemberDialog(null)}>Cancel</Button>
+          <Button variant="contained" sx={{ color: "#04140a" }} onClick={handlePendingToggleClock} disabled={busy}>
+            {pendingMemberDialog?.session.pausedAt ? "Resume" : "Pause"}
           </Button>
         </DialogActions>
       </Dialog>
