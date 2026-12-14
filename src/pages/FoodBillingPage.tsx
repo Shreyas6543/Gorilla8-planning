@@ -22,10 +22,12 @@ import { bucketValues, rangeBounds, type ChartRange } from "../lib/qrScans";
 import {
   loadMenuItems,
   addMenuItem,
-  updateMenuItemPrice,
+  updateMenuItem,
   deleteMenuItem,
   loadRecentOrders,
   deleteOrder,
+  orderCost,
+  orderProfit,
   type MenuItem,
   type FoodOrder,
 } from "../lib/foodBilling";
@@ -56,8 +58,10 @@ export function FoodBillingPage() {
   const [orders, setOrders] = useState<FoodOrder[] | null>(null);
   const [newItemName, setNewItemName] = useState("");
   const [newItemPrice, setNewItemPrice] = useState("");
+  const [newItemBuyPrice, setNewItemBuyPrice] = useState("");
   const [editingMenuId, setEditingMenuId] = useState<number | null>(null);
   const [editingPrice, setEditingPrice] = useState("");
+  const [editingBuyPrice, setEditingBuyPrice] = useState("");
   const [deleteConfirmOrder, setDeleteConfirmOrder] = useState<FoodOrder | null>(null);
   const [range, setRange] = useState<ChartRange>({ kind: "days", days: 7 });
   const [customMode, setCustomMode] = useState(false);
@@ -81,16 +85,18 @@ export function FoodBillingPage() {
 
   async function handleAddMenuItem() {
     const price = Number(newItemPrice);
+    const buyPrice = newItemBuyPrice ? Number(newItemBuyPrice) : null;
     if (!newItemName.trim() || !(price > 0)) {
       setStatus("Enter a name and a price greater than 0.");
       return;
     }
     setBusy(true);
-    const created = await addMenuItem(newItemName, price);
+    const created = await addMenuItem(newItemName, price, buyPrice);
     setBusy(false);
     if (created) {
       setNewItemName("");
       setNewItemPrice("");
+      setNewItemBuyPrice("");
       setStatus(null);
       void refreshMenu();
     } else {
@@ -100,16 +106,17 @@ export function FoodBillingPage() {
 
   async function handleSaveMenuPrice(id: number) {
     const price = Number(editingPrice);
+    const buyPrice = editingBuyPrice ? Number(editingBuyPrice) : null;
     if (!(price > 0)) {
       setStatus("Enter a price greater than 0.");
       return;
     }
     setBusy(true);
-    const ok = await updateMenuItemPrice(id, price);
+    const ok = await updateMenuItem(id, { price, buyPrice });
     setBusy(false);
     setEditingMenuId(null);
     if (ok) void refreshMenu();
-    else setStatus("Couldn't update that price — try again.");
+    else setStatus("Couldn't update that item — try again.");
   }
 
   async function handleDeleteMenuItem(id: number) {
@@ -171,6 +178,8 @@ export function FoodBillingPage() {
     return d >= from && d <= to;
   });
   const rangeRevenue = inRange.reduce((sum, o) => sum + o.total, 0);
+  const rangeCost = inRange.reduce((sum, o) => sum + orderCost(o), 0);
+  const rangeProfit = inRange.reduce((sum, o) => sum + orderProfit(o), 0);
   const revenueChartData = bucketValues(
     inRange.map((o) => ({ timestamp: o.createdAt, value: o.total })),
     range,
@@ -189,7 +198,7 @@ export function FoodBillingPage() {
               Menu
             </Typography>
             <Paper elevation={0} sx={{ p: { xs: 2, md: 2.5 }, borderRadius: 4 }}>
-              <Stack direction="row" spacing={1} sx={{ mb: 2 }}>
+              <Stack direction="row" spacing={1} sx={{ mb: 1 }}>
                 <TextField
                   size="small"
                   placeholder="Item name (e.g. Maggi)"
@@ -200,15 +209,27 @@ export function FoodBillingPage() {
                 <TextField
                   size="small"
                   type="number"
-                  placeholder="Price"
+                  placeholder="Sell price"
                   value={newItemPrice}
                   onChange={(e) => setNewItemPrice(e.target.value)}
                   sx={{ width: 110 }}
+                />
+                <TextField
+                  size="small"
+                  type="number"
+                  placeholder="Buy price (optional)"
+                  value={newItemBuyPrice}
+                  onChange={(e) => setNewItemBuyPrice(e.target.value)}
+                  sx={{ width: 150 }}
                 />
                 <Button variant="outlined" onClick={handleAddMenuItem} disabled={busy}>
                   Add
                 </Button>
               </Stack>
+              <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mb: 2 }}>
+                Buy price is for resold retail items (Red Bull, chips, bottled water) — leave blank for cooked items
+                like Maggi where cost isn't tracked.
+              </Typography>
 
               {menuItems === "loading" ? (
                 <Typography variant="body2" sx={{ color: "text.secondary" }}>
@@ -235,9 +256,18 @@ export function FoodBillingPage() {
                           <TextField
                             size="small"
                             type="number"
+                            label="Sell"
                             value={editingPrice}
                             onChange={(e) => setEditingPrice(e.target.value)}
-                            sx={{ width: 90 }}
+                            sx={{ width: 85 }}
+                          />
+                          <TextField
+                            size="small"
+                            type="number"
+                            label="Buy"
+                            value={editingBuyPrice}
+                            onChange={(e) => setEditingBuyPrice(e.target.value)}
+                            sx={{ width: 85 }}
                           />
                           <Button size="small" onClick={() => handleSaveMenuPrice(item.id)} disabled={busy} sx={{ minWidth: 0 }}>
                             Save
@@ -247,12 +277,18 @@ export function FoodBillingPage() {
                         <>
                           <Typography variant="body2" sx={{ fontWeight: 700 }}>
                             ₹{item.price}
+                            {item.buyPrice != null && (
+                              <Typography component="span" variant="caption" sx={{ color: "text.secondary", ml: 0.75 }}>
+                                (cost ₹{item.buyPrice})
+                              </Typography>
+                            )}
                           </Typography>
                           <Button
                             size="small"
                             onClick={() => {
                               setEditingMenuId(item.id);
                               setEditingPrice(String(item.price));
+                              setEditingBuyPrice(item.buyPrice != null ? String(item.buyPrice) : "");
                             }}
                             sx={{ color: "#3DB2FF", minWidth: 0 }}
                           >
@@ -344,9 +380,11 @@ export function FoodBillingPage() {
               Showing: <strong style={{ color: "#F2C744" }}>{formatPeriodLabel(range)}</strong>
             </Typography>
 
-            <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(2, 1fr)" }, gap: 2, mb: 2.5 }}>
+            <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(4, 1fr)" }, gap: 2, mb: 2.5 }}>
               <MetricCard label="Orders" value={String(inRange.length)} />
-              <MetricCard label="Revenue" value={`₹${rangeRevenue}`} accent="#39FF88" size="lg" />
+              <MetricCard label="Revenue (sell)" value={`₹${rangeRevenue}`} accent="#39FF88" />
+              <MetricCard label="Cost (buy)" value={`₹${rangeCost}`} accent="#FF6B6B" sublabel="resold items only" />
+              <MetricCard label="Profit" value={`₹${rangeProfit}`} accent="#F2C744" size="lg" />
             </Box>
 
             <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
@@ -386,6 +424,11 @@ export function FoodBillingPage() {
                       <Box>
                         <Typography variant="body2" sx={{ fontWeight: 700 }}>
                           {order.items.map((it) => `${it.name} ×${it.quantity}`).join(", ")}
+                          {order.linkedSessionId != null && (
+                            <Typography component="span" variant="caption" sx={{ color: "#3DB2FF", ml: 0.75 }}>
+                              🔗 linked to booking
+                            </Typography>
+                          )}
                         </Typography>
                         <Typography variant="caption" sx={{ color: "text.secondary" }}>
                           {new Date(order.createdAt).toLocaleString("en-IN", {
@@ -396,9 +439,16 @@ export function FoodBillingPage() {
                           })}
                         </Typography>
                       </Box>
-                      <Typography variant="body2" sx={{ fontWeight: 700, flexShrink: 0 }}>
-                        ₹{order.total}
-                      </Typography>
+                      <Box sx={{ textAlign: "right", flexShrink: 0 }}>
+                        <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                          ₹{order.total}
+                        </Typography>
+                        {orderCost(order) > 0 && (
+                          <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+                            profit ₹{orderProfit(order)}
+                          </Typography>
+                        )}
+                      </Box>
                     </Stack>
                   </Paper>
                 ))}

@@ -201,3 +201,19 @@ create table food_orders (
   created_at timestamptz not null default now()
 );
 alter table food_orders disable row level security;
+
+-- Added 2026-12-14, two extensions to food billing:
+-- 1. `linked_session_id` — a loose reference tag (no FK, same style as
+--    sessions.group_id) so a standalone food order can be marked "related
+--    to this booking" for lookup/reporting, WITHOUT joining its payment —
+--    per Shreyas, the food order still pays on its own either way.
+-- 2. `buy_price` on menu_items — for resold retail items (Red Bull, chips,
+--    bottled water) bought in and resold, as opposed to cooked items
+--    (Maggi) where cost isn't tracked. Nullable: items with no buy_price
+--    are treated as 100% margin in profit calculations. Each food_orders
+--    row's `items` jsonb snapshots the buy price actually in effect at
+--    sale time (as `unitBuyPrice`), so a later cost change never rewrites
+--    a past order's recorded margin — same reasoning as `unitPrice`
+--    already being a snapshot, not a join.
+alter table menu_items add column if not exists buy_price numeric;
+alter table food_orders add column if not exists linked_session_id bigint;

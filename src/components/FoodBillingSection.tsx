@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
-import { Box, Button, Chip, Paper, Stack, TextField, Typography } from "@mui/material";
+import { Box, Button, Chip, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
 import { loadMenuItems, createOrder, type MenuItem, type OrderLineItem } from "../lib/foodBilling";
+import { loadActiveSessions, loadPendingGroupSessions, RESOURCES, type Session } from "../lib/sessions";
+
+function sessionLabel(s: Session): string {
+  const resource = RESOURCES.find((r) => r.id === s.resourceId);
+  const status = s.endedAt ? "paused" : "running";
+  return `${resource?.label ?? s.resourceId} (${status})`;
+}
 
 // The live order-builder, kept on BookingsPage.tsx for use while actually
 // billing a customer. Menu management (add/edit/delete items) and order
@@ -9,14 +16,30 @@ import { loadMenuItems, createOrder, type MenuItem, type OrderLineItem } from ".
 // in a separate page... and then with the billing we would need these
 // things to show up" (the menu items still need to appear here to build
 // an order from, just not managed here).
+//
+// An order can either stand alone (with its own date/time, in case it's
+// being logged after the fact) or get tagged to a current booking — "I
+// need a way to link it with the order which is already created." The
+// link is a reference tag only, per Shreyas's own call: the food order
+// still gets paid for on its own either way, this doesn't merge it into
+// the session's bill.
 export function FoodBillingSection() {
   const [menuItems, setMenuItems] = useState<MenuItem[] | null | "loading">("loading");
   const [cart, setCart] = useState<OrderLineItem[]>([]);
+  const [linkMode, setLinkMode] = useState<"standalone" | "linked">("standalone");
+  const [candidateSessions, setCandidateSessions] = useState<Session[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState<number | null>(null);
+  const [orderDate, setOrderDate] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
   useEffect(() => {
     loadMenuItems().then(setMenuItems);
+    Promise.all([loadActiveSessions(), loadPendingGroupSessions()]).then(([active, pending]) => {
+      const all = [...(active ?? []), ...(pending ?? [])];
+      const byId = new Map(all.map((s) => [s.id, s]));
+      setCandidateSessions([...byId.values()]);
+    });
   }, []);
 
   function addToCart(item: MenuItem) {
@@ -25,7 +48,7 @@ export function FoodBillingSection() {
       if (existing) {
         return prev.map((l) => (l === existing ? { ...l, quantity: l.quantity + 1 } : l));
       }
-      return [...prev, { name: item.name, unitPrice: item.price, quantity: 1 }];
+      return [...prev, { name: item.name, unitPrice: item.price, unitBuyPrice: item.buyPrice, quantity: 1 }];
     });
   }
 
@@ -42,10 +65,16 @@ export function FoodBillingSection() {
   async function handleCompleteOrder() {
     if (cart.length === 0) return;
     setBusy(true);
-    const created = await createOrder(cart);
+    const created = await createOrder(cart, {
+      linkedSessionId: linkMode === "linked" ? selectedSessionId : null,
+      occurredAt: linkMode === "standalone" && orderDate ? new Date(orderDate).toISOString() : undefined,
+    });
     setBusy(false);
     if (created) {
       setCart([]);
+      setLinkMode("standalone");
+      setSelectedSessionId(null);
+      setOrderDate("");
       setStatus("Order saved.");
     } else {
       setStatus("Couldn't save that order — try again.");
@@ -139,6 +168,59 @@ export function FoodBillingSection() {
                     </Button>
                   </Stack>
                 ))}
+
+                <Box sx={{ pt: 1, borderTop: "1px solid rgba(255,255,255,0.1)" }}>
+                  <Typography variant="caption" sx={{ color: "text.secondary", mb: 0.75, display: "block" }}>
+                    This order:
+                  </Typography>
+                  <ToggleButtonGroup
+                    exclusive
+                    size="small"
+                    value={linkMode}
+                    onChange={(_, v) => v && setLinkMode(v)}
+                    sx={{
+                      mb: 1,
+                      "& .MuiToggleButton-root": { textTransform: "none", fontWeight: 600 },
+                      "& .Mui-selected": { color: "#04140a !important", bgcolor: "#39FF88 !important" },
+                    }}
+                  >
+                    <ToggleButton value="standalone">Standalone</ToggleButton>
+                    <ToggleButton value="linked">Link to a booking</ToggleButton>
+                  </ToggleButtonGroup>
+
+                  {linkMode === "linked" ? (
+                    candidateSessions.length === 0 ? (
+                      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
+                        No active or paused bookings to link to right now.
+                      </Typography>
+                    ) : (
+                      <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1, mb: 1 }}>
+                        {candidateSessions.map((s) => (
+                          <Chip
+                            key={s.id}
+                            label={sessionLabel(s)}
+                            clickable
+                            size="small"
+                            variant={selectedSessionId === s.id ? "filled" : "outlined"}
+                            color={selectedSessionId === s.id ? "primary" : "default"}
+                            sx={selectedSessionId === s.id ? { color: "#04140a" } : undefined}
+                            onClick={() => setSelectedSessionId(selectedSessionId === s.id ? null : s.id)}
+                          />
+                        ))}
+                      </Stack>
+                    )
+                  ) : (
+                    <TextField
+                      type="datetime-local"
+                      size="small"
+                      label="Order date/time (defaults to now)"
+                      value={orderDate}
+                      onChange={(e) => setOrderDate(e.target.value)}
+                      slotProps={{ inputLabel: { shrink: true } }}
+                      sx={{ mb: 1 }}
+                    />
+                  )}
+                </Box>
 
                 <Stack
                   direction="row"
