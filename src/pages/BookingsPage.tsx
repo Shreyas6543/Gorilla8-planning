@@ -20,6 +20,7 @@ import {
 import { BarChart } from "@mui/x-charts/BarChart";
 import { PageHeader } from "../components/PageHeader";
 import { FoodBillingSection } from "../components/FoodBillingSection";
+import { loadRecentOrders, type FoodOrder } from "../lib/foodBilling";
 import { MetricCard } from "../components/MetricCard";
 import { useAdmin } from "../state/adminAuth";
 import { getWalletByPhone, redeemCredit, normalizePhone, type Wallet } from "../lib/qrFunnel";
@@ -992,6 +993,18 @@ function BookingHistory({ sessions, onDeleteSession }: { sessions: Session[]; on
   const [customMode, setCustomMode] = useState(false);
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
+  // "how much sales has happened with the full bill food billing and
+  // without the food billing" per Shreyas — off by default (sessions-only,
+  // unchanged), checking it adds a second card showing sessions + food
+  // combined so both numbers are visible together.
+  const [includeFood, setIncludeFood] = useState(false);
+  const [foodOrders, setFoodOrders] = useState<FoodOrder[]>([]);
+
+  useEffect(() => {
+    loadRecentOrders().then((orders) => {
+      if (orders) setFoodOrders(orders);
+    });
+  }, []);
 
   // paidAt, not just endedAt — a paused (clock stopped, payment deferred)
   // session has endedAt set too, and shouldn't show as revenue until its
@@ -1004,6 +1017,11 @@ function BookingHistory({ sessions, onDeleteSession }: { sessions: Session[]; on
   });
   const rangeRevenue = inRange.reduce((sum, s) => sum + (s.amount ?? 0), 0);
   const rangeDiscounts = inRange.reduce((sum, s) => sum + s.discountAmount, 0);
+  const foodInRange = foodOrders.filter((o) => {
+    const d = new Date(o.createdAt);
+    return d >= from && d <= to;
+  });
+  const foodRevenue = foodInRange.reduce((sum, o) => sum + o.total, 0);
 
   const revenueChartData = bucketValues(
     inRange.map((s) => ({ timestamp: s.startedAt, value: s.amount ?? 0 })),
@@ -1080,9 +1098,25 @@ function BookingHistory({ sessions, onDeleteSession }: { sessions: Session[]; on
         Showing: <strong style={{ color: "#F2C744" }}>{formatPeriodLabel(range)}</strong>
       </Typography>
 
-      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(3, 1fr)" }, gap: 2, mb: 2.5 }}>
+      <FormControlLabel
+        sx={{ mb: 1.5 }}
+        control={<Checkbox size="small" checked={includeFood} onChange={(e) => setIncludeFood(e.target.checked)} />}
+        label={<Typography variant="body2">Include food billing in totals</Typography>}
+      />
+
+      <Box
+        sx={{
+          display: "grid",
+          gridTemplateColumns: { xs: "1fr 1fr", sm: includeFood ? "repeat(4, 1fr)" : "repeat(3, 1fr)" },
+          gap: 2,
+          mb: 2.5,
+        }}
+      >
         <MetricCard label="Sessions" value={String(inRange.length)} />
-        <MetricCard label="Revenue" value={`₹${rangeRevenue}`} accent="#39FF88" size="lg" />
+        <MetricCard label="Revenue (sessions only)" value={`₹${rangeRevenue}`} accent="#39FF88" size={includeFood ? "md" : "lg"} />
+        {includeFood && (
+          <MetricCard label="Revenue (sessions + food)" value={`₹${rangeRevenue + foodRevenue}`} accent="#39FF88" size="lg" />
+        )}
         <MetricCard label="Discounts given" value={`₹${rangeDiscounts}`} accent="#F2C744" />
       </Box>
 

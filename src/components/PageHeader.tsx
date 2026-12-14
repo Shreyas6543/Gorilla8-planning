@@ -16,6 +16,7 @@ const NAV_LINKS = [
   { to: "/qr-scans", label: "QR Scans" },
   { to: "/wallet-admin", label: "Wallet Admin" },
   { to: "/bookings", label: "Bookings" },
+  { to: "/food-billing", label: "Food Billing" },
 ];
 
 const TAP_COUNT_REQUIRED = 5;
