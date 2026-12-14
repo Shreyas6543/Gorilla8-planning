@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { Box, Button, Chip, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
 import { loadMenuItems, createOrder, type MenuItem, type OrderLineItem } from "../lib/foodBilling";
-import { loadActiveSessions, loadPendingGroupSessions, RESOURCES, type Session } from "../lib/sessions";
+import { loadRecentSessions, RESOURCES, type Session } from "../lib/sessions";
 
 function sessionLabel(s: Session): string {
   const resource = RESOURCES.find((r) => r.id === s.resourceId);
-  const status = s.endedAt ? "paused" : "running";
-  return `${resource?.label ?? s.resourceId} (${status})`;
+  const status = s.endedAt == null ? "running" : s.paidAt ? "paid" : "paused";
+  const when = new Date(s.startedAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  return `${resource?.label ?? s.resourceId} · ${when} (${status})`;
 }
 
 // The live order-builder, kept on BookingsPage.tsx for use while actually
@@ -35,10 +36,11 @@ export function FoodBillingSection() {
 
   useEffect(() => {
     loadMenuItems().then(setMenuItems);
-    Promise.all([loadActiveSessions(), loadPendingGroupSessions()]).then(([active, pending]) => {
-      const all = [...(active ?? []), ...(pending ?? [])];
-      const byId = new Map(all.map((s) => [s.id, s]));
-      setCandidateSessions([...byId.values()]);
+    // Recent sessions, not just active/pending — a booking the admin
+    // wants to tag food to might already be fully paid (e.g. "yesterday's
+    // booking"), which wouldn't show up in an active/pending-only list.
+    loadRecentSessions(50).then((recent) => {
+      if (recent) setCandidateSessions(recent);
     });
   }, []);
 
@@ -65,9 +67,18 @@ export function FoodBillingSection() {
   async function handleCompleteOrder() {
     if (cart.length === 0) return;
     setBusy(true);
+    // Linked orders inherit the booking's own date ("the food menu linked
+    // to the items should be billed for the date of that booking", not
+    // today's date) — standalone orders use whatever's typed, or now().
+    const linkedSession = linkMode === "linked" ? candidateSessions.find((s) => s.id === selectedSessionId) : undefined;
+    const occurredAt = linkedSession
+      ? linkedSession.startedAt
+      : linkMode === "standalone" && orderDate
+        ? new Date(orderDate).toISOString()
+        : undefined;
     const created = await createOrder(cart, {
       linkedSessionId: linkMode === "linked" ? selectedSessionId : null,
-      occurredAt: linkMode === "standalone" && orderDate ? new Date(orderDate).toISOString() : undefined,
+      occurredAt,
     });
     setBusy(false);
     if (created) {
@@ -191,7 +202,7 @@ export function FoodBillingSection() {
                   {linkMode === "linked" ? (
                     candidateSessions.length === 0 ? (
                       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
-                        No active or paused bookings to link to right now.
+                        No recent bookings to link to yet.
                       </Typography>
                     ) : (
                       <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1, mb: 1 }}>
