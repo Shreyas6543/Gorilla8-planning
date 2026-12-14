@@ -444,8 +444,17 @@ export function BookingsPage() {
     setBusy(true);
     const ok = session.pausedAt ? await resumeClock(session.id) : await pauseClock(session.id);
     setBusy(false);
-    if (ok) void refresh();
-    else setPageError("Couldn't update the session's clock — try again.");
+    if (ok) {
+      // Both — a running group-tagged session can appear via either
+      // loadActiveSessions() or loadPendingGroupSessions() (its paid_at is
+      // null either way), and pendingGroups' de-dup keeps whichever copy
+      // it sees first, so a stale one left over in pendingSessions would
+      // otherwise hide this update.
+      void refresh();
+      void refreshPending();
+    } else {
+      setPageError("Couldn't update the session's clock — try again.");
+    }
   }
 
   // Permanently removes a session row regardless of its state (still
@@ -603,16 +612,38 @@ export function BookingsPage() {
                   );
                   return (
                     <Paper key={groupId} elevation={0} sx={{ p: 2, borderRadius: 3, border: "1px solid rgba(242,199,68,0.3)" }}>
-                      <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 1 }}>
-                        <Box>
-                          <Typography sx={{ fontWeight: 700 }}>{members.map((m) => m.resource.label).join(" + ")}</Typography>
-                          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                            {members.map((m) => (m.session.endedAt ? "Paused" : "Running")).join(" · ")} · ₹{subtotal}
-                          </Typography>
-                        </Box>
+                      <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 1, mb: 1 }}>
+                        <Typography sx={{ fontWeight: 700 }}>{members.map((m) => m.resource.label).join(" + ")} · ₹{subtotal}</Typography>
                         <Button variant="contained" size="small" sx={{ color: "#04140a" }} onClick={() => openCheckout(members)}>
                           Checkout
                         </Button>
+                      </Stack>
+                      <Stack spacing={0.75}>
+                        {members.map((m) => {
+                          const stillRunning = m.session.endedAt === null;
+                          const clockPaused = Boolean(m.session.pausedAt);
+                          return (
+                            <Stack key={m.resource.id} direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
+                              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                                {m.resource.label} ·{" "}
+                                {!stillRunning ? "Paused (pending payment)" : clockPaused ? "Clock paused" : "Running"}
+                              </Typography>
+                              {/* Only a still-running member has a clock to
+                                  pause/resume — a group/pay-later-paused one's
+                                  bill is already locked in. */}
+                              {stillRunning && (
+                                <Button
+                                  size="small"
+                                  variant="outlined"
+                                  onClick={() => handleToggleClock(m.session)}
+                                  sx={{ minWidth: 0, fontSize: "0.72rem", borderColor: "rgba(255,255,255,0.2)" }}
+                                >
+                                  {clockPaused ? "Resume" : "Pause"}
+                                </Button>
+                              )}
+                            </Stack>
+                          );
+                        })}
                       </Stack>
                     </Paper>
                   );
