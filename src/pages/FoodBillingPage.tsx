@@ -184,6 +184,10 @@ export function FoodBillingPage() {
     inRange.map((o) => ({ timestamp: o.createdAt, value: o.total })),
     range,
   );
+  const netProfitChartData = bucketValues(
+    inRange.map((o) => ({ timestamp: o.createdAt, value: orderProfit(o) })),
+    range,
+  );
   const selectedPresetLabel = !customMode ? HISTORY_PRESETS.find((p) => JSON.stringify(p.range) === JSON.stringify(range))?.label : undefined;
 
   return (
@@ -388,17 +392,21 @@ export function FoodBillingPage() {
             </Box>
 
             <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
-              Revenue by {range.kind === "hours" ? "hour" : "day"}
+              Net Profit &amp; Gross Profit by {range.kind === "hours" ? "hour" : "day"}
             </Typography>
             <Box sx={{ width: "100%", height: 220, mb: 2.5 }}>
               <BarChart
                 height={220}
-                series={[{ data: revenueChartData.map((d) => d.count), label: "Revenue (₹)", color: "#39FF88" }]}
+                series={[
+                  { data: netProfitChartData.map((d) => d.count), label: "Net Profit (₹)", color: "#F2C744" },
+                  { data: revenueChartData.map((d) => d.count), label: "Gross Profit (₹)", color: "rgba(57,255,136,0.45)" },
+                ]}
                 xAxis={[{ data: revenueChartData.map((d) => d.label), scaleType: "band" }]}
                 grid={{ horizontal: true }}
                 sx={{
                   "& .MuiChartsAxis-tickLabel": { fill: "#9AA4B2" },
                   "& .MuiChartsAxis-label": { fill: "#9AA4B2" },
+                  "& .MuiChartsLegend-series text": { fill: "#9AA4B2 !important" },
                   "& .MuiChartsAxis-line, & .MuiChartsAxis-tick": { stroke: "rgba(255,255,255,0.15)" },
                 }}
               />
