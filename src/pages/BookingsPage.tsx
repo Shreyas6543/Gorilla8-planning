@@ -83,8 +83,14 @@ interface RedemptionRow {
   amount: string;
 }
 
-function formatElapsed(startedAt: string, now: Date): string {
-  const ms = Math.max(0, now.getTime() - new Date(startedAt).getTime());
+// `pausedMs` — excludes any accumulated clock-pause/resume time from the
+// DISPLAYED duration, same as computeSessionCost already excludes it from
+// the bill. Without this, resuming a session that sat paused for a while
+// made the shown elapsed time "jump" by the whole gap (wall-clock
+// startedAt-to-now keeps moving even while paused), even though the cost
+// stayed correct underneath — confusing on its own.
+function formatElapsed(startedAt: string, now: Date, pausedMs = 0): string {
+  const ms = Math.max(0, now.getTime() - new Date(startedAt).getTime() - pausedMs);
   const totalMinutes = Math.floor(ms / 60000);
   const h = Math.floor(totalMinutes / 60);
   const m = totalMinutes % 60;
@@ -865,7 +871,7 @@ export function BookingsPage() {
                         )}
 
                         <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
-                          {formatElapsed(effectiveStartedAt(e.resource.id, e.session), new Date(effectiveEndedAt(e.session)))} · ₹
+                          {formatElapsed(effectiveStartedAt(e.resource.id, e.session), new Date(effectiveEndedAt(e.session)), e.session.pausedMs)} · ₹
                           {endSubtotals[i]}
                         </Typography>
                       </Box>
@@ -1150,7 +1156,7 @@ function ResourceGroup({
                     }}
                   />
                   <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                    {formatElapsed(active.startedAt, displayEnd)}
+                    {formatElapsed(active.startedAt, displayEnd, active.pausedMs)}
                     {active.players ? ` · ${active.players}p` : ""}
                   </Typography>
                   <Typography variant="body2" sx={{ fontWeight: 700, mb: 1 }}>
@@ -1358,7 +1364,7 @@ function BookingHistory({ sessions, onDeleteSession }: { sessions: Session[]; on
                   <Typography variant="caption" sx={{ color: "text.secondary" }}>
                     {new Date(s.startedAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
                     {" · "}
-                    {s.endedAt ? formatElapsed(s.startedAt, new Date(s.endedAt)) : ""}
+                    {s.endedAt ? formatElapsed(s.startedAt, new Date(s.endedAt), s.pausedMs) : ""}
                     {s.phone ? ` · ${maskPhone(s.phone)}` : ""}
                   </Typography>
                 </Box>
