@@ -19,6 +19,7 @@ import {
 } from "@mui/material";
 import { BarChart } from "@mui/x-charts/BarChart";
 import { PageHeader } from "../components/PageHeader";
+import { FoodBillingSection } from "../components/FoodBillingSection";
 import { MetricCard } from "../components/MetricCard";
 import { useAdmin } from "../state/adminAuth";
 import { getWalletByPhone, redeemCredit, normalizePhone, type Wallet } from "../lib/qrFunnel";
@@ -586,6 +587,8 @@ export function BookingsPage() {
               </Stack>
             </Box>
           )}
+
+          <FoodBillingSection />
 
           <BookingHistory sessions={recentSessions} onDeleteSession={setDeleteConfirmSession} />
         </Stack>

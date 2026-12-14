@@ -175,3 +175,29 @@ create index if not exists sessions_group_id_idx on sessions (group_id) where pa
 -- historical completed session would otherwise look like an unpaid,
 -- pending-group session (paid_at starts out null on the new column).
 update sessions set paid_at = ended_at where ended_at is not null and paid_at is null;
+
+-- Food/café billing (added 2026-12-14) — a lightweight POS for Maggi,
+-- burgers, mocktails etc. sold at the counter, bolted onto the Bookings
+-- page as its own section per Shreyas (not a separate page). Admin manages
+-- a menu (name + default price); billing picks items into a cart where
+-- the per-sale price can be overridden (e.g. Maggi normally ₹50, sold for
+-- ₹30 as an opening/customer discount) without changing the menu's
+-- default price for next time.
+create table menu_items (
+  id bigint generated always as identity primary key,
+  name text not null,
+  price numeric not null,
+  created_at timestamptz not null default now()
+);
+alter table menu_items disable row level security;
+
+-- `items` is a jsonb snapshot of the cart at checkout — [{name, unitPrice,
+-- quantity, lineTotal}] — NOT a join against menu_items, so a later menu
+-- price change or deletion never alters a past order's recorded total.
+create table food_orders (
+  id bigint generated always as identity primary key,
+  items jsonb not null,
+  total numeric not null,
+  created_at timestamptz not null default now()
+);
+alter table food_orders disable row level security;
