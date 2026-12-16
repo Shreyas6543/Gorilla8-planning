@@ -3,6 +3,12 @@ import { Box, Button, Chip, Paper, Stack, TextField, ToggleButton, ToggleButtonG
 import { loadMenuItems, createOrder, type MenuItem, type OrderLineItem } from "../lib/foodBilling";
 import { loadRecentSessions, RESOURCES, type Session } from "../lib/sessions";
 
+// For a <input type="datetime-local"> value — local time, minute precision.
+function toDatetimeLocal(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 function sessionLabel(s: Session): string {
   const resource = RESOURCES.find((r) => r.id === s.resourceId);
   const status = s.endedAt == null ? "running" : s.paidAt ? "paid" : "paused";
@@ -30,7 +36,12 @@ export function FoodBillingSection() {
   const [linkMode, setLinkMode] = useState<"standalone" | "linked">("standalone");
   const [candidateSessions, setCandidateSessions] = useState<Session[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<number | null>(null);
-  const [orderDate, setOrderDate] = useState("");
+  // Pre-filled with now rather than left blank — "when I am not attaching
+  // it to the booking I need to have pre-filled time details there with
+  // Date.now()" per Shreyas. Still editable, for logging a sale after the
+  // fact; re-stamped whenever standalone mode is (re)selected so it never
+  // shows a stale time from whenever the page was loaded.
+  const [orderDate, setOrderDate] = useState(() => toDatetimeLocal(new Date()));
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
@@ -85,7 +96,7 @@ export function FoodBillingSection() {
       setCart([]);
       setLinkMode("standalone");
       setSelectedSessionId(null);
-      setOrderDate("");
+      setOrderDate(toDatetimeLocal(new Date()));
       setStatus("Order saved.");
     } else {
       setStatus("Couldn't save that order — try again.");
@@ -188,7 +199,13 @@ export function FoodBillingSection() {
                     exclusive
                     size="small"
                     value={linkMode}
-                    onChange={(_, v) => v && setLinkMode(v)}
+                    onChange={(_, v) => {
+                      if (!v) return;
+                      // Re-stamp on every switch back to standalone so the
+                      // prefilled time is "now", not whenever the page loaded.
+                      if (v === "standalone") setOrderDate(toDatetimeLocal(new Date()));
+                      setLinkMode(v);
+                    }}
                     sx={{
                       mb: 1,
                       "& .MuiToggleButton-root": { textTransform: "none", fontWeight: 600 },
@@ -224,7 +241,7 @@ export function FoodBillingSection() {
                     <TextField
                       type="datetime-local"
                       size="small"
-                      label="Order date/time (defaults to now)"
+                      label="Order date/time"
                       value={orderDate}
                       onChange={(e) => setOrderDate(e.target.value)}
                       slotProps={{ inputLabel: { shrink: true } }}
