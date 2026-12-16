@@ -20,7 +20,7 @@ import {
 import { BarChart } from "@mui/x-charts/BarChart";
 import { PageHeader } from "../components/PageHeader";
 import { FoodBillingSection } from "../components/FoodBillingSection";
-import { loadRecentOrders, loadMenuItems, createOrder, type FoodOrder, type MenuItem, type OrderLineItem } from "../lib/foodBilling";
+import { loadRecentOrders, loadOrdersBetween, loadMenuItems, createOrder, type FoodOrder, type MenuItem, type OrderLineItem } from "../lib/foodBilling";
 import { MetricCard } from "../components/MetricCard";
 import { useAdmin } from "../state/adminAuth";
 import { getWalletByPhone, redeemCredit, normalizePhone, type Wallet } from "../lib/qrFunnel";
@@ -28,7 +28,7 @@ import { bucketValues, rangeBounds, type ChartRange } from "../lib/qrScans";
 import {
   RESOURCES,
   loadActiveSessions,
-  loadRecentSessions,
+  loadSessionsBetween,
   loadPendingGroupSessions,
   startSession,
   endSession,
@@ -164,7 +164,6 @@ export function BookingsPage() {
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
-  const [recentSessions, setRecentSessions] = useState<Session[]>([]);
   const [pendingSessions, setPendingSessions] = useState<Session[]>([]);
   const [deleteConfirmSession, setDeleteConfirmSession] = useState<Session | null>(null);
   // Pending Payment's per-member popup — "a popup when clicked on it to
@@ -261,11 +260,6 @@ export function BookingsPage() {
     setSessionsByResource(map);
   }
 
-  async function refreshHistory() {
-    const recent = await loadRecentSessions();
-    if (recent) setRecentSessions(recent);
-  }
-
   async function refreshPending() {
     const pending = await loadPendingGroupSessions();
     if (pending) setPendingSessions(pending);
@@ -278,18 +272,15 @@ export function BookingsPage() {
 
   useEffect(() => {
     void refresh();
-    void refreshHistory();
     void refreshPending();
     void refreshFoodOrders();
     const pollId = setInterval(() => {
       void refresh();
       void refreshPending();
     }, 10000);
-    const historyPollId = setInterval(() => void refreshHistory(), 30000);
     const tickId = setInterval(() => setNow(new Date()), 1000);
     return () => {
       clearInterval(pollId);
-      clearInterval(historyPollId);
       clearInterval(tickId);
     };
   }, []);
@@ -464,7 +455,6 @@ export function BookingsPage() {
         });
         return next;
       });
-      void refreshHistory();
       void refreshPending();
       return;
     }
@@ -475,7 +465,6 @@ export function BookingsPage() {
       return next;
     });
     setEndDialog(null);
-    void refreshHistory();
     void refreshPending();
   }
 
@@ -605,7 +594,6 @@ export function BookingsPage() {
       return next.length > 0 ? next : null;
     });
     void refresh();
-    void refreshHistory();
     void refreshPending();
   }
 
@@ -781,7 +769,7 @@ export function BookingsPage() {
 
           <FoodBillingSection />
 
-          <BookingHistory sessions={recentSessions} onDeleteSession={setDeleteConfirmSession} />
+          <BookingHistory onDeleteSession={setDeleteConfirmSession} />
         </Stack>
       </Container>
 
@@ -1373,7 +1361,7 @@ function ResourceGroup({
 // "where can I see the booking history from the admin side" — completed
 // sessions (`endedAt` set), newest first, plus a few today-scoped totals.
 // Active sessions aren't in this list — they're the resource grid above.
-function BookingHistory({ sessions, onDeleteSession }: { sessions: Session[]; onDeleteSession: (session: Session) => void }) {
+function BookingHistory({ onDeleteSession }: { onDeleteSession: (session: Session) => void }) {
   const [range, setRange] = useState<ChartRange>({ kind: "days", days: 1 });
   const [customMode, setCustomMode] = useState(false);
   const [customFrom, setCustomFrom] = useState("");
@@ -1383,30 +1371,43 @@ function BookingHistory({ sessions, onDeleteSession }: { sessions: Session[]; on
   // unchanged), checking it adds a second card showing sessions + food
   // combined so both numbers are visible together.
   const [includeFood, setIncludeFood] = useState(false);
-  const [foodOrders, setFoodOrders] = useState<FoodOrder[]>([]);
+  // Queried directly for whatever the selected range actually covers — NOT
+  // a flat "most recent N" sessions/orders filtered client-side. That used
+  // to silently drop older entries from a longer range (e.g. "Last 30
+  // Days") once the tables grew past the old fixed limit. See
+  // loadSessionsBetween/loadOrdersBetween in their respective lib files.
+  const [sessionsInRange, setSessionsInRange] = useState<Session[]>([]);
+  const [foodOrdersInRange, setFoodOrdersInRange] = useState<FoodOrder[]>([]);
 
   useEffect(() => {
-    loadRecentOrders().then((orders) => {
-      if (orders) setFoodOrders(orders);
-    });
-  }, []);
+    let cancelled = false;
+    const { from, to } = rangeBounds(range);
+    async function load() {
+      const [sessions, orders] = await Promise.all([loadSessionsBetween(from, to), loadOrdersBetween(from, to)]);
+      if (cancelled) return;
+      if (sessions) setSessionsInRange(sessions);
+      if (orders) setFoodOrdersInRange(orders);
+    }
+    void load();
+    const pollId = setInterval(() => void load(), 20000);
+    return () => {
+      cancelled = true;
+      clearInterval(pollId);
+    };
+    // Re-fetch when the range SELECTION changes, not on every render — a
+    // fresh Date object out of rangeBounds() would otherwise retrigger
+    // this every time.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(range)]);
 
   // paidAt, not just endedAt — a paused (clock stopped, payment deferred)
   // session has endedAt set too, and shouldn't show as revenue until its
-  // group actually checks out and it's marked paid.
-  const completed = sessions.filter((s) => s.paidAt);
-  const { from, to } = rangeBounds(range);
-  const inRange = completed.filter((s) => {
-    const d = new Date(s.startedAt);
-    return d >= from && d <= to;
-  });
+  // group actually checks out and it's marked paid. Already range-scoped
+  // by the query itself, no further date filtering needed here.
+  const inRange = sessionsInRange.filter((s) => s.paidAt);
   const rangeRevenue = inRange.reduce((sum, s) => sum + (s.amount ?? 0), 0);
   const rangeDiscounts = inRange.reduce((sum, s) => sum + s.discountAmount, 0);
-  const foodInRange = foodOrders.filter((o) => {
-    const d = new Date(o.createdAt);
-    return d >= from && d <= to;
-  });
-  const foodRevenue = foodInRange.reduce((sum, o) => sum + o.total, 0);
+  const foodRevenue = foodOrdersInRange.reduce((sum, o) => sum + o.total, 0);
 
   const revenueChartData = bucketValues(
     inRange.map((s) => ({ timestamp: s.startedAt, value: s.amount ?? 0 })),

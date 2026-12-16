@@ -102,6 +102,28 @@ export async function loadRecentSessions(limit = 50): Promise<Session[] | null> 
   }
 }
 
+// Queried directly by date bounds, NOT a flat "most recent N" filtered
+// client-side afterward — Booking History's chart/metric cards used to
+// source from loadRecentSessions(50), which silently dropped older
+// sessions from a longer range (e.g. "Last 30 Days") once the table grew
+// past 50 rows total. This always returns everything that actually falls
+// in the requested window, regardless of how much history exists overall.
+export async function loadSessionsBetween(from: Date, to: Date): Promise<Session[] | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    const { data, error } = await supabase
+      .from("sessions")
+      .select("*")
+      .gte("started_at", from.toISOString())
+      .lte("started_at", to.toISOString())
+      .order("started_at", { ascending: false });
+    if (error) return null;
+    return (data ?? []).map(toSession);
+  } catch {
+    return null;
+  }
+}
+
 // Every session that's part of a not-yet-paid group — a paused session
 // (ended_at set, paid_at null) waiting for a companion session to join it,
 // AND any already-active session someone tagged onto that same group (e.g.

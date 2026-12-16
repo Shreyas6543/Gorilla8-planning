@@ -140,6 +140,28 @@ export async function loadRecentOrders(limit = 50): Promise<FoodOrder[] | null> 
   }
 }
 
+// Queried directly by date bounds, NOT a flat "most recent N" filtered
+// client-side afterward — same bug as sessions' loadRecentSessions(): past
+// the row limit, a longer range (e.g. "Last 30 Days") would silently drop
+// older orders from the revenue/profit totals. Used by Order History's
+// chart/metric cards; loadRecentOrders() above stays for lookups that
+// genuinely only want "a handful of the latest," not range-correctness.
+export async function loadOrdersBetween(from: Date, to: Date): Promise<FoodOrder[] | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    const { data, error } = await supabase
+      .from("food_orders")
+      .select("*")
+      .gte("created_at", from.toISOString())
+      .lte("created_at", to.toISOString())
+      .order("created_at", { ascending: false });
+    if (error) return null;
+    return (data ?? []).map(toFoodOrder);
+  } catch {
+    return null;
+  }
+}
+
 export interface CreateOrderOptions {
   linkedSessionId?: number | null;
   // Backdates a STANDALONE order — "if I don't want to link it... I want

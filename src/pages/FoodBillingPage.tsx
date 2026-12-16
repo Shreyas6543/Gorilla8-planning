@@ -24,7 +24,7 @@ import {
   addMenuItem,
   updateMenuItem,
   deleteMenuItem,
-  loadRecentOrders,
+  loadOrdersBetween,
   deleteOrder,
   orderCost,
   orderProfit,
@@ -74,14 +74,27 @@ export function FoodBillingPage() {
     setMenuItems(await loadMenuItems());
   }
 
+  // Queried directly by the active range's date bounds — same fix as
+  // BookingHistory's loadSessionsBetween(): a flat loadRecentOrders() plus
+  // client-side date filtering silently drops older orders from the
+  // revenue/profit totals once the table grows past that fetch's row cap.
+  // Re-fetches whenever the range selection changes, not once on mount.
   async function refreshOrders() {
-    setOrders(await loadRecentOrders());
+    const { from, to } = rangeBounds(range);
+    const data = await loadOrdersBetween(from, to);
+    if (data) setOrders(data);
   }
 
   useEffect(() => {
     void refreshMenu();
-    void refreshOrders();
   }, []);
+
+  useEffect(() => {
+    void refreshOrders();
+    const pollId = setInterval(() => void refreshOrders(), 20000);
+    return () => clearInterval(pollId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(range)]);
 
   async function handleAddMenuItem() {
     const price = Number(newItemPrice);
@@ -172,11 +185,8 @@ export function FoodBillingPage() {
     );
   }
 
-  const { from, to } = rangeBounds(range);
-  const inRange = orders.filter((o) => {
-    const d = new Date(o.createdAt);
-    return d >= from && d <= to;
-  });
+  // orders is already fetched scoped to `range` via loadOrdersBetween above.
+  const inRange = orders;
   const rangeRevenue = inRange.reduce((sum, o) => sum + o.total, 0);
   const rangeCost = inRange.reduce((sum, o) => sum + orderCost(o), 0);
   const rangeProfit = inRange.reduce((sum, o) => sum + orderProfit(o), 0);
