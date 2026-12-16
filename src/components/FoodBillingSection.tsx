@@ -9,6 +9,13 @@ function toDatetimeLocal(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+// How many of the most-recent bookings to show by default in the "Link to
+// a booking" picker — Shreyas rarely tags food to an older booking ("I
+// dont use the older bookings all the time it is very rare case
+// scenerio"), so showing all 50 candidates unconditionally was just
+// clutter. "Show more" or typing a search reveals the rest.
+const RECENT_SESSION_LIMIT = 8;
+
 function sessionLabel(s: Session): string {
   const resource = RESOURCES.find((r) => r.id === s.resourceId);
   const status = s.endedAt == null ? "running" : s.paidAt ? "paid" : "paused";
@@ -36,6 +43,8 @@ export function FoodBillingSection() {
   const [linkMode, setLinkMode] = useState<"standalone" | "linked">("standalone");
   const [candidateSessions, setCandidateSessions] = useState<Session[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<number | null>(null);
+  const [showAllSessions, setShowAllSessions] = useState(false);
+  const [sessionSearch, setSessionSearch] = useState("");
   // Pre-filled with now rather than left blank — "when I am not attaching
   // it to the booking I need to have pre-filled time details there with
   // Date.now()" per Shreyas. Still editable, for logging a sale after the
@@ -74,6 +83,17 @@ export function FoodBillingSection() {
   }
 
   const cartTotal = cart.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0);
+
+  // candidateSessions is already most-recent-first (loadRecentSessions
+  // orders by started_at desc). A search narrows across the FULL list, not
+  // just the visible slice — otherwise typing to find an older booking
+  // wouldn't find it. With no search, show just the recent slice unless
+  // "Show more" was tapped.
+  const searchedSessions = sessionSearch.trim()
+    ? candidateSessions.filter((s) => sessionLabel(s).toLowerCase().includes(sessionSearch.trim().toLowerCase()))
+    : candidateSessions;
+  const visibleSessions = sessionSearch.trim() || showAllSessions ? searchedSessions : searchedSessions.slice(0, RECENT_SESSION_LIMIT);
+  const hiddenSessionCount = searchedSessions.length - visibleSessions.length;
 
   async function handleCompleteOrder() {
     if (cart.length === 0) return;
@@ -222,20 +242,47 @@ export function FoodBillingSection() {
                         No recent bookings to link to yet.
                       </Typography>
                     ) : (
-                      <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1, mb: 1 }}>
-                        {candidateSessions.map((s) => (
-                          <Chip
-                            key={s.id}
-                            label={sessionLabel(s)}
-                            clickable
+                      <>
+                        {candidateSessions.length > RECENT_SESSION_LIMIT && (
+                          <TextField
                             size="small"
-                            variant={selectedSessionId === s.id ? "filled" : "outlined"}
-                            color={selectedSessionId === s.id ? "primary" : "default"}
-                            sx={selectedSessionId === s.id ? { color: "#04140a" } : undefined}
-                            onClick={() => setSelectedSessionId(selectedSessionId === s.id ? null : s.id)}
+                            placeholder="Search older bookings…"
+                            value={sessionSearch}
+                            onChange={(e) => setSessionSearch(e.target.value)}
+                            sx={{ mb: 1, width: "100%", maxWidth: 260 }}
                           />
-                        ))}
-                      </Stack>
+                        )}
+                        {visibleSessions.length === 0 ? (
+                          <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
+                            No bookings match that search.
+                          </Typography>
+                        ) : (
+                          <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1, mb: 1 }}>
+                            {visibleSessions.map((s) => (
+                              <Chip
+                                key={s.id}
+                                label={sessionLabel(s)}
+                                clickable
+                                size="small"
+                                variant={selectedSessionId === s.id ? "filled" : "outlined"}
+                                color={selectedSessionId === s.id ? "primary" : "default"}
+                                sx={selectedSessionId === s.id ? { color: "#04140a" } : undefined}
+                                onClick={() => setSelectedSessionId(selectedSessionId === s.id ? null : s.id)}
+                              />
+                            ))}
+                          </Stack>
+                        )}
+                        {!sessionSearch.trim() && hiddenSessionCount > 0 && (
+                          <Button size="small" onClick={() => setShowAllSessions(true)} sx={{ mb: 1, textTransform: "none" }}>
+                            Show {hiddenSessionCount} more…
+                          </Button>
+                        )}
+                        {!sessionSearch.trim() && showAllSessions && candidateSessions.length > RECENT_SESSION_LIMIT && (
+                          <Button size="small" onClick={() => setShowAllSessions(false)} sx={{ mb: 1, ml: 1, textTransform: "none" }}>
+                            Show fewer
+                          </Button>
+                        )}
+                      </>
                     )
                   ) : (
                     <TextField
