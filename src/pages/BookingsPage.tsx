@@ -20,7 +20,7 @@ import {
 import { BarChart } from "@mui/x-charts/BarChart";
 import { PageHeader } from "../components/PageHeader";
 import { FoodBillingSection } from "../components/FoodBillingSection";
-import { loadRecentOrders, type FoodOrder } from "../lib/foodBilling";
+import { loadRecentOrders, loadMenuItems, createOrder, type FoodOrder, type MenuItem, type OrderLineItem } from "../lib/foodBilling";
 import { MetricCard } from "../components/MetricCard";
 import { useAdmin } from "../state/adminAuth";
 import { getWalletByPhone, redeemCredit, normalizePhone, type Wallet } from "../lib/qrFunnel";
@@ -172,6 +172,13 @@ export function BookingsPage() {
   // Shreyas, replacing the old inline Pause/Resume button on each member.
   const [pendingMemberDialog, setPendingMemberDialog] = useState<{ resource: Resource; session: Session } | null>(null);
   const [pendingStartEdit, setPendingStartEdit] = useState("");
+  // "Add Food" from inside the checkout dialog — per Shreyas, this stays a
+  // SEPARATE linked order (paid on its own), not merged into the session's
+  // total/redemption, same as the existing link-to-a-booking feature, just
+  // reachable right from checkout instead of the Food Order section.
+  const [addFoodDialog, setAddFoodDialog] = useState<{ resource: Resource; session: Session } | null>(null);
+  const [foodMenuItems, setFoodMenuItems] = useState<MenuItem[] | null>(null);
+  const [foodCart, setFoodCart] = useState<OrderLineItem[]>([]);
 
   // Derived from endAt (editable, defaults to now) rather than a value
   // frozen when the dialog opened — editing the end time recomputes the
@@ -514,6 +521,44 @@ export function BookingsPage() {
     if (!pendingMemberDialog) return;
     await handleToggleClock(pendingMemberDialog.session);
     setPendingMemberDialog(null);
+  }
+
+  function openAddFoodDialog(entry: { resource: Resource; session: Session }) {
+    setAddFoodDialog(entry);
+    setFoodCart([]);
+    if (foodMenuItems === null) void loadMenuItems().then(setFoodMenuItems);
+  }
+
+  function addToFoodCart(item: MenuItem) {
+    setFoodCart((prev) => {
+      const existing = prev.find((l) => l.name === item.name && l.unitPrice === item.price);
+      if (existing) return prev.map((l) => (l === existing ? { ...l, quantity: l.quantity + 1 } : l));
+      return [...prev, { name: item.name, unitPrice: item.price, unitBuyPrice: item.buyPrice, quantity: 1 }];
+    });
+  }
+
+  function updateFoodCartLine(index: number, patch: Partial<OrderLineItem>) {
+    setFoodCart((prev) => prev.map((l, i) => (i === index ? { ...l, ...patch } : l)));
+  }
+
+  function removeFoodCartLine(index: number) {
+    setFoodCart((prev) => prev.filter((_, i) => i !== index));
+  }
+
+  async function handleSaveFoodOrder() {
+    if (!addFoodDialog || foodCart.length === 0) return;
+    setBusy(true);
+    const created = await createOrder(foodCart, {
+      linkedSessionId: addFoodDialog.session.id,
+      occurredAt: addFoodDialog.session.startedAt,
+    });
+    setBusy(false);
+    if (created) {
+      setFoodCart([]);
+      setAddFoodDialog(null);
+    } else {
+      setStatus("Couldn't save that food order — try again.");
+    }
   }
 
   // Permanently removes a session row regardless of its state (still
@@ -889,6 +934,12 @@ export function BookingsPage() {
                             Resume
                           </Button>
                         )}
+                        {/* Adds a food order linked to this booking without
+                            touching this checkout's own total/redemption —
+                            the food order still pays for itself separately. */}
+                        <Button size="small" onClick={() => openAddFoodDialog(e)} sx={{ color: "#F2C744", minWidth: 0 }}>
+                          Add Food
+                        </Button>
                         <Button size="small" onClick={() => setDeleteConfirmSession(e.session)} sx={{ color: "#FF6B6B", minWidth: 0 }}>
                           Delete
                         </Button>
@@ -1060,6 +1111,86 @@ export function BookingsPage() {
           <Button onClick={() => setPendingMemberDialog(null)}>Cancel</Button>
           <Button variant="contained" sx={{ color: "#04140a" }} onClick={handlePendingToggleClock} disabled={busy}>
             {pendingMemberDialog?.session.pausedAt ? "Resume" : "Pause"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Add Food — reachable from the checkout dialog's "Add Food" button.
+          Always linked to that session; stays its own order, paid on its
+          own, never touches this checkout's total/redemption. */}
+      <Dialog open={Boolean(addFoodDialog)} onClose={() => setAddFoodDialog(null)} fullWidth maxWidth="xs">
+        <DialogTitle>Add Food — {addFoodDialog?.resource.label}</DialogTitle>
+        <DialogContent>
+          {foodMenuItems === null ? (
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+              Loading menu…
+            </Typography>
+          ) : foodMenuItems.length === 0 ? (
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+              No menu items yet — add some on the Food Billing page.
+            </Typography>
+          ) : (
+            <Stack spacing={2}>
+              <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
+                {foodMenuItems.map((item) => (
+                  <Chip
+                    key={item.id}
+                    label={`${item.name} · ₹${item.price}`}
+                    clickable
+                    onClick={() => addToFoodCart(item)}
+                    sx={{ bgcolor: "rgba(242,199,68,0.08)", border: "1px solid rgba(242,199,68,0.25)" }}
+                  />
+                ))}
+              </Stack>
+
+              {foodCart.length === 0 ? (
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  Tap items above to add them to this food order.
+                </Typography>
+              ) : (
+                <Stack spacing={1.5}>
+                  {foodCart.map((line, i) => (
+                    <Stack key={i} direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                      <Typography variant="body2" sx={{ flex: 1, fontWeight: 600 }}>
+                        {line.name}
+                      </Typography>
+                      <Button size="small" onClick={() => updateFoodCartLine(i, { quantity: Math.max(1, line.quantity - 1) })} sx={{ minWidth: 0 }}>
+                        −
+                      </Button>
+                      <Typography variant="body2" sx={{ minWidth: 20, textAlign: "center" }}>
+                        {line.quantity}
+                      </Typography>
+                      <Button size="small" onClick={() => updateFoodCartLine(i, { quantity: line.quantity + 1 })} sx={{ minWidth: 0 }}>
+                        +
+                      </Button>
+                      <TextField
+                        size="small"
+                        type="number"
+                        label="Price"
+                        value={line.unitPrice}
+                        onChange={(e) => updateFoodCartLine(i, { unitPrice: Number(e.target.value) || 0 })}
+                        sx={{ width: 90 }}
+                      />
+                      <Typography variant="body2" sx={{ fontWeight: 700, minWidth: 60, textAlign: "right" }}>
+                        ₹{line.unitPrice * line.quantity}
+                      </Typography>
+                      <Button size="small" onClick={() => removeFoodCartLine(i)} sx={{ color: "#FF6B6B", minWidth: 0 }}>
+                        ✕
+                      </Button>
+                    </Stack>
+                  ))}
+                  <Typography sx={{ fontWeight: 800 }}>
+                    Total: ₹{foodCart.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0)}
+                  </Typography>
+                </Stack>
+              )}
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setAddFoodDialog(null)}>Cancel</Button>
+          <Button variant="contained" sx={{ color: "#04140a" }} onClick={handleSaveFoodOrder} disabled={busy || foodCart.length === 0}>
+            Save Food Order
           </Button>
         </DialogActions>
       </Dialog>
