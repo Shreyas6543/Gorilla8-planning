@@ -179,6 +179,11 @@ export function BookingsPage() {
   const [addFoodDialog, setAddFoodDialog] = useState<{ resource: Resource; session: Session } | null>(null);
   const [foodMenuItems, setFoodMenuItems] = useState<MenuItem[] | null>(null);
   const [foodCart, setFoodCart] = useState<OrderLineItem[]>([]);
+  // Every recent food order, so a checkout entry can show "food already
+  // linked here: ₹X" — per Shreyas: "if any food order is linked there,
+  // show me the full price there... I don't see anything there which
+  // makes me confusing saying is it added or not."
+  const [allFoodOrders, setAllFoodOrders] = useState<FoodOrder[]>([]);
 
   // Derived from endAt (editable, defaults to now) rather than a value
   // frozen when the dialog opened — editing the end time recomputes the
@@ -266,10 +271,16 @@ export function BookingsPage() {
     if (pending) setPendingSessions(pending);
   }
 
+  async function refreshFoodOrders() {
+    const orders = await loadRecentOrders();
+    if (orders) setAllFoodOrders(orders);
+  }
+
   useEffect(() => {
     void refresh();
     void refreshHistory();
     void refreshPending();
+    void refreshFoodOrders();
     const pollId = setInterval(() => {
       void refresh();
       void refreshPending();
@@ -291,6 +302,7 @@ export function BookingsPage() {
     setEditingStartIds(new Set());
     setRedemptions([]);
     setStatus(null);
+    void refreshFoodOrders();
   }
 
   function toggleEditingStart(resourceId: string) {
@@ -555,7 +567,10 @@ export function BookingsPage() {
     setBusy(false);
     if (created) {
       setFoodCart([]);
-      setAddFoodDialog(null);
+      void refreshFoodOrders();
+      // Stay open (don't close) — "I don't see anything there which makes
+      // me confusing saying is it added or not": the now-visible linked
+      // orders list below is the confirmation that it saved.
     } else {
       setStatus("Couldn't save that food order — try again.");
     }
@@ -919,6 +934,20 @@ export function BookingsPage() {
                           {formatElapsed(effectiveStartedAt(e.resource.id, e.session), new Date(effectiveEndedAt(e.session)), e.session.pausedMs)} · ₹
                           {endSubtotals[i]}
                         </Typography>
+                        {(() => {
+                          const linkedFood = allFoodOrders.filter((o) => o.linkedSessionId === e.session.id);
+                          if (linkedFood.length === 0) return null;
+                          const linkedFoodTotal = linkedFood.reduce((sum, o) => sum + o.total, 0);
+                          const itemsSummary = linkedFood
+                            .flatMap((o) => o.items)
+                            .map((it) => `${it.name}${it.quantity > 1 ? ` ×${it.quantity}` : ""}`)
+                            .join(", ");
+                          return (
+                            <Typography variant="caption" sx={{ color: "#F2C744", display: "block" }}>
+                              🍔 Food linked: {itemsSummary} · ₹{linkedFoodTotal} (paid separately)
+                            </Typography>
+                          );
+                        })()}
                       </Box>
                       <Stack direction="row" spacing={0.5}>
                         {endDialog.length > 1 && (
@@ -1121,6 +1150,29 @@ export function BookingsPage() {
       <Dialog open={Boolean(addFoodDialog)} onClose={() => setAddFoodDialog(null)} fullWidth maxWidth="xs">
         <DialogTitle>Add Food — {addFoodDialog?.resource.label}</DialogTitle>
         <DialogContent>
+          {addFoodDialog &&
+            (() => {
+              const linkedFood = allFoodOrders.filter((o) => o.linkedSessionId === addFoodDialog.session.id);
+              if (linkedFood.length === 0) return null;
+              const linkedFoodTotal = linkedFood.reduce((sum, o) => sum + o.total, 0);
+              return (
+                <Box sx={{ mb: 2, p: 1.5, borderRadius: 2, bgcolor: "rgba(242,199,68,0.08)" }}>
+                  <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.5 }}>
+                    Already linked to this booking:
+                  </Typography>
+                  <Stack spacing={0.5}>
+                    {linkedFood.map((o) => (
+                      <Typography key={o.id} variant="body2" sx={{ color: "text.secondary" }}>
+                        {o.items.map((it) => `${it.name}${it.quantity > 1 ? ` ×${it.quantity}` : ""}`).join(", ")} · ₹{o.total}
+                      </Typography>
+                    ))}
+                  </Stack>
+                  <Typography variant="body2" sx={{ fontWeight: 700, mt: 0.5, color: "#F2C744" }}>
+                    Total so far: ₹{linkedFoodTotal}
+                  </Typography>
+                </Box>
+              );
+            })()}
           {foodMenuItems === null ? (
             <Typography variant="body2" sx={{ color: "text.secondary" }}>
               Loading menu…
