@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && node scripts/check-backup-coverage.js && vite build",
+    "check-backup-coverage": "node scripts/check-backup-coverage.js",
     "lint": "oxlint",
     "preview": "vite preview"
   },

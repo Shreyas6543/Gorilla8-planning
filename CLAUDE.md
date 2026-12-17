@@ -815,15 +815,30 @@ laid out the tradeoffs — a one-click export, no Google API/OAuth
 integration, no backend:
 
 - `src/lib/backupExport.ts` — `BACKUP_TABLES` is the flat list of every
-  table this app writes to (kept manually in sync with each lib file's own
-  `.from("...")` calls — **if a new table is added anywhere in this app,
-  add it here too or it silently won't be backed up**). `fetchAllTables()`
-  queries all of them in parallel; `buildWorkbook()` turns that into an
-  in-memory `.xlsx` via SheetJS, one sheet per table, raw rows,
-  stringifying any jsonb column so it round-trips as text instead of
-  `[object Object]`. This is a disaster-recovery dump, not a report — no
-  filtering/summarizing, and a table that failed to read gets a sheet
-  saying so rather than silently vanishing from the file.
+  table this app writes to. `fetchAllTables()` queries all of them in
+  parallel; `buildWorkbook()` turns that into an in-memory `.xlsx` via
+  SheetJS, one sheet per table, raw rows, stringifying any jsonb column so
+  it round-trips as text instead of `[object Object]`. This is a
+  disaster-recovery dump, not a report — no filtering/summarizing, and a
+  table that failed to read gets a sheet saying so rather than silently
+  vanishing from the file.
+- **Enforced automatically, not just a comment to remember** — per
+  Shreyas, right after this feature shipped: "any changes on the db level
+  should make sure the export will get the changes." `scripts/
+  check-backup-coverage.js` scans every `.ts`/`.tsx` file under `src/`
+  (and `api/`, if this repo ever gets one) for `.from("table_name")`
+  calls, and fails the build if any table name it finds isn't also in
+  `BACKUP_TABLES` — wired into `npm run build` itself
+  (`tsc -b && node scripts/check-backup-coverage.js && vite build`), so a
+  forgotten table add is a build failure, not a silent gap. It only
+  checks one direction: a table listed in `BACKUP_TABLES` that nothing
+  queries yet (e.g. a table pre-registered before its feature ships, or
+  one that doesn't exist in Supabase yet — see `expense_categories`/
+  `expense_items`/`marketing_posts` below) is NOT an error, since that's
+  sometimes deliberate and never a data-loss risk. **The practical rule
+  for any future feature work: when you add a new Supabase table (a new
+  `.from("...")` call anywhere), add its name to `BACKUP_TABLES` in the
+  same change — `npm run build` will refuse to pass otherwise, by design.**
 - **`xlsx` is installed from SheetJS's own CDN
   (`https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz`), not the npm
   registry.** The npm-published `xlsx` package is frozen at a version with
@@ -849,6 +864,24 @@ integration, no backend:
   so `isFileSystemAccessSupported()` gates it and `BackupPage.tsx` falls
   back to a plain `<a download>` blob whenever it's `false` or no folder
   has been picked yet.
+- **Audited against the live database on 2026-12-17** (direct REST
+  queries, not just reading the code): 12 of the 15 `BACKUP_TABLES`
+  exist and hold real data (`sessions` 75 rows, `leads` 201, `qr_scans`
+  293, `qr_actions` 256, `wallet_transactions` 236, `food_orders` 31,
+  `menu_items` 23, plus the singleton-jsonb tables `expense_data`/
+  `ledger_entries`/`monthly_finance`/`furniture_layout`, each confirmed
+  to hold real entered content, not empty placeholders; `furniture_catalog`
+  exists but was empty at audit time — it lazily re-seeds the first time
+  `/design` is visited, so nothing lost, just re-seed before relying on
+  an export taken while it's empty). `expense_categories`, `expense_items`,
+  and `marketing_posts` don't exist in Supabase at all yet — confirmed
+  harmless: their real content (category/item names, the marketing
+  calendar's post schedule) is hardcoded in source (`expenseCatalog.ts`'s
+  `SEED_CATEGORIES`/`SEED_ITEMS`, `marketingCalendar.ts`'s
+  `MARKETING_POSTS`) and already safe in git; those tables, if they ever
+  get created, would only ever hold admin-editable overrides or
+  checkbox state on top of that hardcoded baseline — not irreplaceable
+  data. Don't treat their absence from a backup as a problem to fix.
 - Typed via `@types/wicg-file-system-access` (community types — this API
   isn't in TypeScript's bundled DOM lib). Had to add
   `"wicg-file-system-access"` to `tsconfig.app.json`'s `types` array
