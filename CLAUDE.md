@@ -804,6 +804,67 @@ hour thing it's gonna calculate the money."
   every resource as free until that table exists (loads return `null`,
   treated as "no active sessions" rather than erroring).
 
+## Backup export (`/backup`, added 2026-12-17)
+
+Shreyas is on Supabase's free tier (no point-in-time recovery, and paying
+for backups felt premature this early) but got genuinely worried about a
+compound failure: database gone AND his laptop gone at the same time means
+total data loss either way. `src/pages/BackupPage.tsx` (admin-only, same
+`isAdmin` gate pattern as Wallet Admin) is the answer he picked after I
+laid out the tradeoffs — a one-click export, no Google API/OAuth
+integration, no backend:
+
+- `src/lib/backupExport.ts` — `BACKUP_TABLES` is the flat list of every
+  table this app writes to (kept manually in sync with each lib file's own
+  `.from("...")` calls — **if a new table is added anywhere in this app,
+  add it here too or it silently won't be backed up**). `fetchAllTables()`
+  queries all of them in parallel; `buildWorkbook()` turns that into an
+  in-memory `.xlsx` via SheetJS, one sheet per table, raw rows,
+  stringifying any jsonb column so it round-trips as text instead of
+  `[object Object]`. This is a disaster-recovery dump, not a report — no
+  filtering/summarizing, and a table that failed to read gets a sheet
+  saying so rather than silently vanishing from the file.
+- **`xlsx` is installed from SheetJS's own CDN
+  (`https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz`), not the npm
+  registry.** The npm-published `xlsx` package is frozen at a version with
+  unpatched prototype-pollution/ReDoS advisories — SheetJS stopped
+  publishing fixes to npm and only distributes patched builds via their
+  own CDN now. Those advisories are about *parsing* untrusted spreadsheet
+  input, which this app never does (it only *writes* workbooks built from
+  our own trusted Supabase data) — but there was no reason to carry the
+  flagged package when the fixed one installs just as easily. If
+  `npm install` ever "helpfully" resolves `xlsx` back to the npm registry
+  version, reinstall from that CDN URL instead of `npm audit fix`-ing it.
+- `src/lib/backupFolder.ts` — the actual "redundant location" part of the
+  ask ("what if my laptop AND the database both go? I want it on the
+  drive, not just downloaded"). Uses the browser's **File System Access
+  API** (`showDirectoryPicker()`) to let Shreyas pick a local folder once;
+  the chosen `FileSystemDirectoryHandle` persists in IndexedDB (the only
+  place a handle like this *can* persist — not localStorage) so every
+  future Export writes straight into that folder with no save dialog. The
+  idea is he points it at a folder Google Drive for Desktop (or Dropbox/
+  OneDrive) is already syncing, so the backup also lands off his laptop
+  automatically, with zero Google API integration on our side. Chromium
+  only (Chrome/Edge) — Safari/Firefox have no support for this API at all,
+  so `isFileSystemAccessSupported()` gates it and `BackupPage.tsx` falls
+  back to a plain `<a download>` blob whenever it's `false` or no folder
+  has been picked yet.
+- Typed via `@types/wicg-file-system-access` (community types — this API
+  isn't in TypeScript's bundled DOM lib). Had to add
+  `"wicg-file-system-access"` to `tsconfig.app.json`'s `types` array
+  explicitly — that array already existed with just `["vite/client"]`,
+  and an explicit `types` list means TS won't auto-pick-up any other
+  `@types/*` package just because it's installed.
+- This was explicitly decided against the alternative (direct-to-Drive
+  upload via Google's own API/OAuth) — that's more setup-free day-to-day
+  (works from any machine, no desktop sync app needed) but requires
+  Shreyas to create a Google Cloud OAuth client first, a step only he can
+  do. He picked the File System Access route specifically to avoid that
+  one-time cloud setup. If he later wants cross-machine backup without
+  depending on a synced folder being present on whichever laptop he's
+  using, that OAuth route is the fallback to revisit, not a reason to
+  rebuild this from scratch.
+
 ## Data accuracy discipline
 
 Never invent numbers. If a real figure isn't known (e.g. the 2,000 sq ft

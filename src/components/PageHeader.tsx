@@ -17,6 +17,7 @@ const NAV_LINKS = [
   { to: "/wallet-admin", label: "Wallet Admin" },
   { to: "/bookings", label: "Bookings" },
   { to: "/food-billing", label: "Food Billing" },
+  { to: "/backup", label: "Backup" },
 ];
 
 const TAP_COUNT_REQUIRED = 5;

@@ -12,6 +12,7 @@ import { TeamAccessPage } from "./pages/TeamAccessPage";
 import { WalletAdminPage } from "./pages/WalletAdminPage";
 import { BookingsPage } from "./pages/BookingsPage";
 import { FoodBillingPage } from "./pages/FoodBillingPage";
+import { BackupPage } from "./pages/BackupPage";
 import { Gate } from "./components/Gate";
 import { FurnitureLayoutProvider } from "./state/furnitureLayout";
 import { AdminProvider } from "./state/adminAuth";
@@ -42,6 +43,7 @@ function App() {
               <Route path="/wallet-admin" element={<Gate><WalletAdminPage /></Gate>} />
               <Route path="/bookings" element={<Gate><BookingsPage /></Gate>} />
               <Route path="/food-billing" element={<Gate><FoodBillingPage /></Gate>} />
+              <Route path="/backup" element={<Gate><BackupPage /></Gate>} />
 
               {/* Public — no Gate */}
               <Route path="/team" element={<TeamAccessPage />} />
